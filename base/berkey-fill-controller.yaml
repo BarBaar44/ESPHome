@@ -20,6 +20,13 @@
 # Calibration mode added (see "Calibration mode" below) for setting
 # the restrictor and measuring pulses_per_litre with a bucket.
 #
+# STATE (28 Nov 2026): flow calibrated, installed. Unrestricted flow
+# 5.75 L/min. Restrictor set to about 2.1 L/min and marked.
+# pulses_per_litre 935, expected_flow_lpm 2.1 (see substitutions).
+# J4 SILKSCREEN IS WRONG on rev G: the screw printed "SIG" is GND and
+# the screw printed "GND" is the signal. Wire by the table at the flow
+# sensor below, not by the print.
+#
 #   Modbus address 1 = UPPER chamber
 #   Modbus address 2 = LOWER chamber
 #
@@ -37,7 +44,7 @@
 #   2. GPIO33: pullup removed. R8/R9 set the level.
 #   3. flow_control_pin: GPIO4 removed.
 #   4. Header comments updated for the board.
-#   5. GPIO27: no internal pull-up, K factor 990 until calibrated.
+#   5. GPIO27: no internal pull-up. K factor 935, calibrated 28 Nov.
 #
 # ── The invariant ───────────────────────────────────────────────────
 # Everything added to the upper chamber ends up in the lower chamber.
@@ -67,12 +74,12 @@
 #   timeout = allowed_L / expected_flow_lpm * 60 * timeout_factor
 #             + valve_travel_s,  capped at max_fill_seconds
 #
-# A 6 L fill gets ~4.2 min, a 2 L fill ~1.6 min. Reaching it means
+# A 6 L fill gets ~4.1 min, a 2 L fill ~1.6 min. Reaching it means
 # stops 1 and 2 both failed, so it is an ABORT (latched), not a
 # normal stop. If the real flow is below expected_flow_lpm, fills
 # abort early: the safe direction, and a sign to recalibrate.
-# Limit: if the restrictor fails open (~7.5 L/min) no sane timeout
-# helps; then it is stops 1 and 2 and the float.
+# Limit: if the restrictor fails open (5.75 L/min measured) no sane
+# timeout helps; then it is stops 1 and 2 and the float.
 #
 # ── The fourth stop is not in this file ─────────────────────────────
 # On the board the float switch NC contact sits between +5V (J5.1) and
@@ -121,7 +128,8 @@
 # Outlet pipe in a bucket on a TARED kitchen scale. Works with
 # enable_filling OFF and without the probes.
 #   1. Set "Calibration run time" (default 30 s). Mind the bucket:
-#      at full bore (~7.5 L/min) 30 s plus travel is about 6 L.
+#      at full bore (5.75 L/min measured) 20 s plus travel is about
+#      3 L.
 #   2. Press "Calibration run". Sequence: open, cal_settle (15 s) for
 #      the valve travel, the timed window, close, valve_travel_hold.
 #   3. When "Calibration active" goes off, weigh ALL the water and type
@@ -138,6 +146,10 @@
 # step by step until steady flow is ~2.0 L/min, then three runs of
 # 60 s and average K. Copy K into pulses_per_litre and the steady
 # flow into expected_flow_lpm, then reflash.
+# Lessons from 28 Nov: weigh on a scale with 1 g resolution (a
+# bathroom scale's 0.1 kg steps put 7 % scatter on a 3.5 L run); with
+# a 3 kg kitchen scale weigh the bucket out in portions; enter the
+# weight after the run, since starting a run resets it to 0.
 # Refuses like a fill does on float, abort latch, API and a valve that
 # is still closing. "Stop fill", a float trip and API loss end a run
 # as a latched abort.
@@ -146,9 +158,12 @@
 # Measured 23 Nov 2026 (2 filter elements):
 #   upper float trips at 17.6 cm, lower overflows at 19.0 cm,
 #   lower empty reads -0.4 cm.
-# Still start values: pulses_per_litre and expected_flow_lpm, until
-# the restrictor is set and the flow calibrated with water.
-# Leave enable_filling off until those are done too.
+# Measured 28 Nov 2026, installed:
+#   unrestricted flow 5.75 L/min, restricted 2.10 to 2.14 L/min,
+#   K 935 pulses per litre at that rate.
+# Leave enable_filling off until the replacement solenoid is fitted,
+# the valve is re-timed under pressure and the wet power loss test
+# has passed.
 ########################################################################
 
 substitutions:
@@ -178,10 +193,11 @@ substitutions:
                                 # Empty reads -0.4
 
   # --- Safety ---------------------------------------------------------
-  # 15 s travel at the 2 L/min target = ~500 mL = ~1.4 cm of overshoot.
-  # 3.5 cm leaves real margin on top of that. The backup solenoid cuts
-  # the real overshoot to a few mL; keep the margin anyway. Can drop to
-  # about 2.0 once the replacement solenoid has proven itself.
+  # 15 s travel at the 2.1 L/min setting = ~525 mL = ~1.4 cm of
+  # overshoot. 3.5 cm leaves real margin on top of that. The backup
+  # solenoid cuts the real overshoot to a few mL; keep the margin
+  # anyway. Can drop to about 2.0 once the replacement solenoid has
+  # proven itself.
   safety_margin_cm: "3.5"
   min_fill_cm: "2.0"            # do not bother with a fill under this
   probe_stale_ms: "60000"
@@ -189,19 +205,23 @@ substitutions:
   valve_travel_hold: "20s"      # MUST exceed valve travel. See stop_fill
 
   # --- Fill timeout (stop 3), sized per fill --------------------------
-  expected_flow_lpm: "2.0"      # restrictor target. Set to the MEASURED
-                                # rate once calibrated
+  expected_flow_lpm: "2.1"      # MEASURED 28 Nov 2026: three 90 s windows
+                                # at 2.10, 2.12 and 2.14 L/min. Restrictor
+                                # position marked. Recalibrate if it moves
   timeout_factor: "1.3"         # slack on top of the expected duration
   valve_travel_s: "20"          # opening travel plus margin
   max_fill_seconds: "300"       # hard ceiling whatever the sum says:
-                                # 10 L at 2 L/min, still below a full
+                                # 10.5 L at 2.1 L/min, still below a full
                                 # upper chamber plus lower headroom
 
   # --- Flow sensor ----------------------------------------------------
-  # YF-B1-S, stainless. Start value from the 2 Oct bench test:
-  # 1080 - 180/Q gives about 990 at 2 L/min. CALIBRATE installed, at
-  # the real restricted rate with calibration mode (see header).
-  pulses_per_litre: "990"
+  # YF-B1-S, stainless. CALIBRATED 28 Nov 2026, installed, at the
+  # restricted rate (about 2.1 L/min): K 935 from a run weighed to 1 g
+  # (3387 pulses, 3623 g). Two bathroom-scale runs agree within that
+  # scale's 0.1 kg steps; pulse counts of all three runs within 2 %.
+  # Unrestricted: 5.75 L/min, K about 1073 (for the record only).
+  # The 990 start value came from the 2 Oct bench formula.
+  pulses_per_litre: "935"
 
   # --- Calibration ----------------------------------------------------
   cal_settle: "15s"             # valve travel skipped before the timed
@@ -477,6 +497,14 @@ sensor:
   # pull-up and drives the line; R6/R7 (10k/20k) on the board bring it
   # to 3.3 V. R10 stays empty. No ESP32 pull-up here.
   #
+  # J4 WIRING. The rev G silkscreen has SIG and GND swapped (found
+  # 28 Nov 2026: the screw printed "SIG" beeps to GND). Wire by this:
+  #   screw printed VCC -> sensor red
+  #   screw printed SIG -> sensor black (really GND)
+  #   screw printed GND -> sensor yellow (really the signal)
+  # Wired by the print, the sensor has no ground, its signal is shorted
+  # to GND and it counts 0 pulses with water flowing.
+  #
   # update_interval 1s (was 2s): the total only moves on each update, so
   # this sets the timing resolution of the calibration window. 1 s on a
   # 60 s window is under 2 %.
@@ -669,8 +697,9 @@ switch:
     id: enable_filling
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
-    # Leave OFF until the flow is calibrated (pulses_per_litre,
-    # expected_flow_lpm) and the replacement solenoid is fitted.
+    # Leave OFF until the replacement solenoid is fitted, the valve is
+    # re-timed under pressure and the wet power loss test has passed.
+    # Flow calibrated 28 Nov 2026.
 
 button:
   - platform: template
