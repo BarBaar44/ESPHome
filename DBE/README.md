@@ -21,7 +21,7 @@ This is one part of the broader multi-room heating system documented in the [**t
 - [What appears in Home Assistant](#what-appears-in-home-assistant)
 - [Tuning](#tuning)
 - [Testing](#testing)
-- [Hardware](#hardware-relay-switched-fan-power-not-mosfet)
+- [Hardware](#hardware-fan-power-switching-v2-relay-v3-p-fet)
 
 ## How the fan decides (short version)
 
@@ -57,7 +57,7 @@ The board works entirely on its own. Home Assistant only shows what it is doing 
 
 **The one change in normal heating behaviour** (with Speed Curve left on Rising) is the stop condition. Before, the fan stopped once delta T fell below 0.8 °C. After the boiler stops, both pipes cool together and delta T collapses, so the fan used to stop while the radiator was still warm. Now it keeps running (at minimum speed on the Rising curve) until the supply pipe drops below 24 °C.
 
-Unchanged: sensor fault handling, the relay hard off, PWM output and pins, and the existing entity names.
+Unchanged: sensor fault handling, the hard power off (relay on v2, P-FET on v3), PWM output and pins, and the existing entity names.
 
 ## How it works in detail
 
@@ -92,7 +92,7 @@ Both curves rise gradually between their end points (slight curve, exponent 1.1)
 
 - A pipe reading that is not a number, exactly 85 °C (the DS18B20 power on value), below 0 or above 95 °C counts as a fault.
 - A pipe sensor that hasn't delivered a new reading for 90 s counts as a fault.
-- Any fault stops the fan, and the relay cuts fan power completely. After a fault the start condition has to be met again.
+- Any fault stops the fan, and the power switch (relay on v2, P-FET on v3) cuts fan power completely. After a fault the start condition has to be met again.
 
 ### Modes
 
@@ -216,9 +216,11 @@ Run the logic test locally with `.ci/dbe-logic/run.sh` (needs `g++` and `python3
 
 Not covered: a full firmware build for the ESP8266. The first real compile happens on the ESPHome dashboard, so check the first device's logs after updating.
 
-## Hardware: relay-switched fan power (not MOSFET)
+## Hardware: fan power switching (v2 relay, v3 P-FET)
 
-> **Note on naming:** the hardware repo/files are still named "MosFet" for historical continuity (that's what the board was originally designed around, and what it's still commonly referred to as in my own notes) - but the design actually in use, described below, is **relay-switched**, not a direct MOSFET drive. This section reflects the real, current hardware.
+**v2 and v3 switch the fan power differently.** v2 (`DBEmain.yml`) uses a 12 V relay, which clicks every time the fan starts or stops. v3 (`DBEmainV3.yml`) switches the fan's 12 V line with a P-FET: silent, no moving parts. The firmware logic is the same; only the pin and the switching part differ. The rest of this section describes how the v2 relay design came about.
+
+> **Note on naming:** the hardware repo/files are still named "MosFet" for historical continuity (that's what the board was originally designed around, and what it's still commonly referred to as in my own notes) - but the design actually in use, described below, is **relay-switched**, not a direct MOSFET drive. This section describes the v2 hardware.
 
 The `switch: platform: gpio, id: powerswitch` in `DBEmain.yml` is the ESP GPIO that ultimately triggers the fan's power state (wired to the fan's `on_turn_on`/`on_turn_off` events as a hard cutoff, separate from PWM speed control). What's actually between that GPIO and the fan went through a few iterations before landing on the current design.
 
@@ -229,7 +231,7 @@ This board's switching stage evolved out of a long troubleshooting thread on the
 1. **First attempt - direct MOSFET switching.** An IRFZ44N MOSFET was tried initially, but it's not a logic-level MOSFET, so it never switched reliably from a 3.3V ESP GPIO. A true logic-level part (e.g. IRLZ44N) or a 3.3V-compatible MOSFET driver module would have been needed to make that approach work at all.
 2. **Second attempt - direct transistor switching (NPN + PNP pair).** Instead of a MOSFET, an NPN transistor (BC337) switched the fan's ground return, driven by a small base resistor straight off the ESP GPIO. This alone wasn't enough: some fans (mine included) use the PWM signal wire as an alternate ground return path, so cutting only the main ground didn't fully stop the fan. The fix was a second stage - a PNP transistor (BC327) also gating the PWM/12V side - so both paths were switched together. This worked for small numbers of fans.
 3. **The problem that forced a redesign: current at scale.** Once this board needed to drive up to 15 fans on a single unit (~2.5A combined load), the small BC327 transistor stage couldn't handle it - it overheated and the board started smelling during testing. Direct transistor switching was fine for a couple of fans, but not for a bank of them.
-4. **Final, current design - relay-switched.** The BC337 NPN stage (fed from the ESP GPIO through a ~1K base resistor) no longer switches the fan directly - it switches the **coil of a 12V relay** instead, and the relay does the actual high-current switching of the fan's 12V line:
+4. **v2 design - relay-switched.** The BC337 NPN stage (fed from the ESP GPIO through a ~1K base resistor) no longer switches the fan directly - it switches the **coil of a 12V relay** instead, and the relay does the actual high-current switching of the fan's 12V line:
    - Relay: 12V coil, rated for several amps above the expected load for margin (the specific part used, and its exact footprint, is in the [v2 design files](https://github.com/BarBaar44/Custom-DBE/tree/main/hardware/v2)).
    - Relay coil wiring: 12V+ tied directly to one coil pin, the other coil pin switched to ground through the BC337.
    - A flyback/snubber diode across the relay coil (protecting the BC337 from the coil's inductive kickback when it switches off).
@@ -252,8 +254,8 @@ The physical board is designed in EasyEDA and lives in its own repo:
 
 ➡️ **[BarBaar44/Custom-DBE](https://github.com/BarBaar44/Custom-DBE)**
 
-* **v2** (the relay-switched board described above, in use): EasyEDA Pro project, Gerbers and PCB render in [`hardware/v2/`](https://github.com/BarBaar44/Custom-DBE/tree/main/hardware/v2), with netlist, pinouts, BOM and known issues in [`docs/v2-as-built.md`](https://github.com/BarBaar44/Custom-DBE/blob/main/docs/v2-as-built.md). This is the authoritative source for component values, footprints and routing.
-* **v3** (redesign, not yet built): P-FET instead of the relay, on-board 5 V buck, input protection, all logic at 3.3 V, three fan headers, two OneWire buses. Spec in [`docs/schematic-v3.md`](https://github.com/BarBaar44/Custom-DBE/blob/main/docs/schematic-v3.md). **v3 needs firmware changes** (fan switch on D2, inverted PWM, OneWire on D1 and D7); `DBEmain.yml` targets v2; v3 boards use `DBEmainV3.yml` (same control logic, v3 pins, no sensor addresses: each sensor has its own bus, so `dallas_1_ID`/`dallas_2_ID` are not needed). Optional per device overrides: `fan_pwm_frequency` (default 25 kHz; use `1000 Hz` if the ESP8266 PWM is unstable) and `fan_rpm_multiply` (default 0.5, two pulses per revolution).
+* **v2** (the relay-switched board described above, still in use on most units): EasyEDA Pro project, Gerbers and PCB render in [`hardware/v2/`](https://github.com/BarBaar44/Custom-DBE/tree/main/hardware/v2), with netlist, pinouts, BOM and known issues in [`docs/v2-as-built.md`](https://github.com/BarBaar44/Custom-DBE/blob/main/docs/v2-as-built.md). This is the authoritative source for component values, footprints and routing.
+* **v3** (built and in use since 2026-11): P-FET instead of the relay (silent), on-board 5 V buck, input protection, all logic at 3.3 V, three fan headers, two OneWire buses. Spec in [`docs/schematic-v3.md`](https://github.com/BarBaar44/Custom-DBE/blob/main/docs/schematic-v3.md). **v3 needs firmware changes** (fan switch on D2, inverted PWM, OneWire on D1 and D7); `DBEmain.yml` targets v2; v3 boards use `DBEmainV3.yml` (same control logic, v3 pins, no sensor addresses: each sensor has its own bus, so `dallas_1_ID`/`dallas_2_ID` are not needed). Optional per device overrides: `fan_pwm_frequency` (default 25 kHz; use `1000 Hz` if the ESP8266 PWM is unstable) and `fan_rpm_multiply` (default 0.5, two pulses per revolution).
 
 The v2 files previously lived in [BarBaar44/EasyEDA](https://github.com/BarBaar44/EasyEDA), which is now archived.
 
