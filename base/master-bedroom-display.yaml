@@ -12,6 +12,8 @@ substitutions:
   WIFI_passwd: !secret wifi_password
   fallback_passwd: !secret wifi_bck
   device_key: !secret mbrdisplay_key
+  area: "Master Bedroom"
+
 
 esphome:
   name: '${device_name}'
