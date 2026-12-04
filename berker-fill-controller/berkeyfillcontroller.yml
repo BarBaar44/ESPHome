@@ -1,0 +1,787 @@
+# --- Logging ----------------------------------------------------------
+# INFO for day-to-day use.
+#
+# To chase a frame-level Modbus fault, set level: VERBOSE and
+# uncomment the logs: block below. The global level: is a CEILING;
+# anything above it is compiled out, so modbus: VERBOSE under logs:
+# does nothing unless level: is VERBOSE too.
+#
+# First boot on the PCB: run VERBOSE once and confirm the received
+# frames do NOT start with an echo of the outgoing request. With RE
+# tied high the THVD1406 should not echo; if it does, RE is not high.
+
+logger:
+  level: INFO
+  # level: VERBOSE
+  # logs:
+  #   wifi: INFO
+  #   api: INFO
+  #   api.service: INFO
+  #   sensor: INFO
+  #   pulse_counter: INFO
+  #   switch: INFO
+  #   esp32: INFO
+  #   component: INFO
+  #   scheduler: INFO
+  #   modbus: VERBOSE
+  #   modbus_controller: DEBUG
+
+# --- Modbus bus -------------------------------------------------------
+# TX2/RX2 on the ESP32 (U4.9 / U4.10), straight to the THVD1406 at
+# 3V3. Probe wiring in J2/J3: red 24V, green GND, blue A, yellow B.
+
+uart:
+  id: modbus_uart
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 9600
+  data_bits: 8
+  parity: NONE
+  stop_bits: 1
+  # Workaround for issue #17180. Forces the IDF UART to hand bytes over
+  # one at a time instead of in batches, so the inter-frame timer does
+  # not fire in the middle of a reply.
+  rx_full_threshold: 1
+  rx_timeout: 2
+  # Do not add a debug: block here. It is not a passive observer; it
+  # competes for the same incoming bytes. Use the logger logs: block
+  # above instead.
+
+modbus:
+  id: modbus_bus
+  uart_id: modbus_uart
+  # No flow_control_pin: the THVD1406 switches direction by itself.
+  send_wait_time: 500ms
+  # Quiet time on the bus before each request, for all devices on it.
+  # Replaces command_throttle on the controllers (deprecated, removed in
+  # 2027.2.0). 600 ms is ESPHome's default, written out so it is visible;
+  # the old 200 ms throttle also worked with these probes. Two requests
+  # every 5 s leaves plenty of room either way.
+  turnaround_time: 600ms
+
+modbus_controller:
+  - id: probe_upper
+    address: 0x01
+    modbus_id: modbus_bus
+    setup_priority: -10
+    update_interval: 5s
+    # Both probes share one bus. Request spacing is turnaround_time on
+    # the modbus: block above.
+
+  - id: probe_lower
+    address: 0x02
+    modbus_id: modbus_bus
+    setup_priority: -10
+    update_interval: 5s
+
+# --- State ------------------------------------------------------------
+
+globals:
+  - id: fill_active
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: abort_latched
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: fill_start_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  - id: fill_start_pulses
+    type: float
+    restore_value: no
+    initial_value: "0"
+
+  - id: fill_target_upper_cm
+    type: float
+    restore_value: no
+    initial_value: "0"
+
+  - id: fill_allowed_ml
+    type: float
+    restore_value: no
+    initial_value: "0"
+
+  # Stop 3, computed per fill in try_start_fill.
+  - id: fill_timeout_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  # Freshness watchdogs. A probe that stops answering must not leave
+  # the logic acting on its last known value. A stale reading is worse
+  # than no reading, because it looks plausible.
+  - id: upper_last_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  - id: lower_last_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  # Calibration run state. See "Calibration mode" in the header.
+  - id: cal_active
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: cal_start_pulses
+    type: float
+    restore_value: no
+    initial_value: "0"
+
+  - id: cal_window_pulses
+    type: float
+    restore_value: no
+    initial_value: "0"
+
+  - id: cal_window_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+# --- Inputs from Home Assistant ---------------------------------------
+
+binary_sensor:
+  # Permission to fill. Unknown, unavailable, HA restarting and API
+  # disconnected must ALL read as "do not fill", which is what the
+  # explicit false default gives us. A WiFi hiccup therefore interrupts
+  # a fill. That is intended.
+  - platform: homeassistant
+    id: fill_permitted
+    entity_id: input_boolean.waterfilter_fill_permitted
+    internal: true
+
+  # Float switch. SOFTWARE view of a HARDWARE interlock.
+  # GPIO33 reads FLOAT_SENSE through the R8/R9 divider: about 3.3 V
+  # when the float is closed (dry), pulled low through R9 when it
+  # opens. NO internal pull-up: ~45 kΩ against the 20 kΩ leg would
+  # leave the pin near 1.0 V when tripped, not a valid low.
+  - platform: gpio
+    id: float_tripped
+    name: "Upper float switch tripped"
+    device_class: problem
+    pin:
+      number: GPIO33
+      mode:
+        input: true
+      inverted: true
+    filters:
+      - delayed_on: 200ms
+    on_press:
+      then:
+        - logger.log: "FLOAT SWITCH TRIPPED - hardware has already closed the valve"
+        - script.execute:
+            id: abort_fill
+            reason: "float switch tripped"
+
+  # On from the press until the valve has finished closing. Weigh the
+  # bucket only after this goes off.
+  - platform: template
+    name: "Calibration active"
+    id: cal_active_sensor
+    lambda: return id(cal_active);
+
+# --- Sensors ----------------------------------------------------------
+
+sensor:
+  # reuse_previous_range: false is MANDATORY on every sensor here,
+  # including the diagnostics below if they are re-enabled. These probes
+  # reject multi-register reads with a clean Modbus exception, and
+  # modbus_controller merges adjacent registers by default. The option
+  # only stops a sensor joining the PREVIOUS one's range, so it has to
+  # be on each sensor, not just the first. (Replaces force_new_range,
+  # deprecated, removed in 2027.3.0.)
+  #
+  # The /10 divisor comes from register 3 (decimals = 1), confirmed on
+  # both units. If a probe is ever swapped, re-enable the diagnostic
+  # sensors below and confirm 17 and 1 before trusting the divisor.
+  - platform: modbus_controller
+    modbus_controller_id: probe_upper
+    name: "Upper chamber level"
+    id: upper_level
+    register_type: holding
+    address: 0x0004
+    value_type: S_WORD
+    reuse_previous_range: false
+    unit_of_measurement: "cm"
+    accuracy_decimals: 1
+    filters:
+      - lambda: return x / 10.0;
+    on_value:
+      then:
+        - lambda: id(upper_last_ms) = millis();
+
+  - platform: modbus_controller
+    modbus_controller_id: probe_lower
+    name: "Lower chamber level"
+    id: lower_level
+    register_type: holding
+    address: 0x0004
+    value_type: S_WORD
+    reuse_previous_range: false
+    unit_of_measurement: "cm"
+    accuracy_decimals: 1
+    filters:
+      - lambda: return x / 10.0;
+    on_value:
+      then:
+        - lambda: id(lower_last_ms) = millis();
+
+  # YF-B1-S on J4, 5 V via SB2 (cap on 1 to 2). It has its own internal
+  # pull-up and drives the line; R6/R7 (10k/20k) on the board bring it
+  # to 3.3 V. R10 stays empty. No ESP32 pull-up here.
+  #
+  # J4 WIRING. The rev G silkscreen has SIG and GND swapped (found
+  # 28 Nov 2026: the screw printed "SIG" beeps to GND). Wire by this:
+  #   screw printed VCC -> sensor red
+  #   screw printed SIG -> sensor black (really GND)
+  #   screw printed GND -> sensor yellow (really the signal)
+  # Wired by the print, the sensor has no ground, its signal is shorted
+  # to GND and it counts 0 pulses with water flowing.
+  #
+  # update_interval 1s (was 2s): the total only moves on each update, so
+  # this sets the timing resolution of the calibration window. 1 s on a
+  # 60 s window is under 2 %.
+  - platform: pulse_counter
+    pin:
+      number: GPIO27
+      mode:
+        input: true
+    name: "Flow rate"
+    id: flow_rate
+    unit_of_measurement: "L/min"
+    accuracy_decimals: 2
+    update_interval: 1s
+    filters:
+      - lambda: return x / ${pulses_per_litre};
+    total:
+      name: "Flow total pulses"
+      id: flow_total
+      unit_of_measurement: "pulses"
+      accuracy_decimals: 0
+
+  # How much may be added right now. Negative or small means no fill.
+  # This is the invariant from the header, expressed once.
+  - platform: template
+    name: "Allowed addition"
+    id: allowed_cm
+    unit_of_measurement: "cm"
+    accuracy_decimals: 1
+    update_interval: 5s
+    lambda: |-
+      if (isnan(id(upper_level).state) || isnan(id(lower_level).state)) {
+        return 0.0;
+      }
+      float headroom = ${lower_full_cm} - id(lower_level).state;
+      float allowed = headroom - id(upper_level).state - ${safety_margin_cm};
+      float upper_room = ${upper_full_cm} - id(upper_level).state
+                         - ${safety_margin_cm};
+      if (allowed > upper_room) allowed = upper_room;
+      return allowed < 0 ? 0.0 : allowed;
+
+  - platform: template
+    name: "Fill volume so far"
+    id: fill_volume
+    unit_of_measurement: "L"
+    accuracy_decimals: 2
+    update_interval: 2s
+    lambda: |-
+      if (!id(fill_active)) return 0.0;
+      if (isnan(id(flow_total).state)) return 0.0;
+      return (id(flow_total).state - id(fill_start_pulses))
+             / ${pulses_per_litre};
+
+  # --- Calibration results ------------------------------------------
+  # Published by cal_run at the end of a run. NaN until the first run.
+  - platform: template
+    name: "Calibration total pulses"
+    id: cal_total_pulses
+    unit_of_measurement: "pulses"
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    name: "Calibration steady pulses per minute"
+    id: cal_window_ppm
+    unit_of_measurement: "pulses/min"
+    accuracy_decimals: 0
+    update_interval: never
+
+  # K from this run: all pulses against all the water in the bucket.
+  - platform: template
+    name: "Calibration pulses per litre"
+    id: cal_k
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      float g = id(cal_weight).state;
+      float p = id(cal_total_pulses).state;
+      if (id(cal_active) || isnan(p) || isnan(g) || g < 50) return NAN;
+      return p / (g / 1000.0f);
+
+  # Flow during the timed window only, using this run's K.
+  - platform: template
+    name: "Calibration steady flow"
+    id: cal_lpm
+    unit_of_measurement: "L/min"
+    accuracy_decimals: 2
+    update_interval: 2s
+    lambda: |-
+      float k = id(cal_k).state;
+      float ppm = id(cal_window_ppm).state;
+      if (isnan(k) || isnan(ppm) || k <= 0) return NAN;
+      return ppm / k;
+
+  # --- Diagnostics, off by default ----------------------------------
+  # Unit code and decimal count for each probe. Both confirmed as 17
+  # (cm) and 1. Kept here so a probe swap is a two-minute check.
+  #
+  # - platform: modbus_controller
+  #   modbus_controller_id: probe_upper
+  #   name: "Upper unit code"
+  #   register_type: holding
+  #   address: 0x0002
+  #   value_type: S_WORD
+  #   reuse_previous_range: false
+  #   entity_category: diagnostic
+  #
+  # - platform: modbus_controller
+  #   modbus_controller_id: probe_upper
+  #   name: "Upper decimals"
+  #   register_type: holding
+  #   address: 0x0003
+  #   value_type: S_WORD
+  #   reuse_previous_range: false
+  #   entity_category: diagnostic
+  #
+  # - platform: modbus_controller
+  #   modbus_controller_id: probe_lower
+  #   name: "Lower unit code"
+  #   register_type: holding
+  #   address: 0x0002
+  #   value_type: S_WORD
+  #   reuse_previous_range: false
+  #   entity_category: diagnostic
+  #
+  # - platform: modbus_controller
+  #   modbus_controller_id: probe_lower
+  #   name: "Lower decimals"
+  #   register_type: holding
+  #   address: 0x0003
+  #   value_type: S_WORD
+  #   reuse_previous_range: false
+  #   entity_category: diagnostic
+
+# --- Calibration inputs -----------------------------------------------
+
+number:
+  - platform: template
+    name: "Calibration run time"
+    id: cal_run_time
+    optimistic: true
+    min_value: 10
+    max_value: 90
+    step: 5
+    initial_value: 30
+    restore_value: true
+    unit_of_measurement: "s"
+    entity_category: config
+
+  # Net grams in the bucket (tare the scale with the empty bucket).
+  # Reset to 0 at the start of every run so an old weight is never
+  # paired with new pulses.
+  - platform: template
+    name: "Calibration water weight"
+    id: cal_weight
+    optimistic: true
+    min_value: 0
+    max_value: 20000
+    step: 1
+    initial_value: 0
+    mode: box
+    unit_of_measurement: "g"
+    entity_category: config
+
+# --- Outputs ----------------------------------------------------------
+
+switch:
+  # K1, via R11 and Q1 (AO3400A, low side). Pin HIGH = coil on.
+  # OFF is the resting state: K1 on NC drives the valve's CLOSE wire.
+  # That safety property lives in the copper, not here. R4 holds the
+  # gate low while the ESP32 boots, so the relay stays off.
+  - platform: gpio
+    id: valve_open_cmd
+    name: "Valve open command"
+    pin:
+      number: GPIO25
+    restore_mode: ALWAYS_OFF
+
+  # K2, via R12 and Q2. In series with the open wire (K1 NO -> K2 COM
+  # -> K2 NO -> J9 OPEN). Off at rest, so a welded K1 contact cannot
+  # drive the valve open while idle. Opening needs both GPIOs high.
+  - platform: gpio
+    id: valve_power
+    name: "Valve open circuit enable"
+    pin:
+      number: GPIO26
+    restore_mode: ALWAYS_OFF
+
+  - platform: template
+    name: "Enable filling"
+    id: enable_filling
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    # Leave OFF until the replacement solenoid is fitted, the valve is
+    # re-timed under pressure and the wet power loss test has passed.
+    # Flow calibrated 28 Nov 2026.
+
+button:
+  - platform: template
+    name: "Fill now"
+    on_press:
+      then:
+        - script.execute:
+            id: try_start_fill
+            manual: true
+
+  - platform: template
+    name: "Stop fill"
+    on_press:
+      then:
+        - script.execute:
+            id: abort_fill
+            reason: "manual stop"
+
+  - platform: template
+    name: "Clear abort latch"
+    on_press:
+      then:
+        - lambda: |-
+            id(abort_latched) = false;
+            ESP_LOGI("fill", "Abort latch cleared by hand");
+
+  - platform: template
+    name: "Calibration run"
+    entity_category: config
+    on_press:
+      then:
+        - script.execute: cal_run
+
+text_sensor:
+  - platform: template
+    name: "Fill status"
+    id: fill_status
+    update_interval: 5s
+    lambda: |-
+      if (id(abort_latched)) return {"aborted - needs clearing"};
+      if (id(cal_active)) return {"calibrating"};
+      if (id(fill_active)) return {"filling"};
+      if (!id(enable_filling).state) return {"disabled"};
+      if (!id(fill_permitted).state) return {"waiting - nobody home"};
+      return {"idle"};
+
+# --- Logic ------------------------------------------------------------
+
+script:
+  - id: try_start_fill
+    parameters:
+      manual: bool
+    then:
+      - lambda: |-
+          if (id(fill_active)) return;
+
+          if (id(cal_active)) {
+            if (manual) ESP_LOGW("fill", "Refusing: calibration running");
+            return;
+          }
+          if (id(abort_latched)) {
+            ESP_LOGW("fill", "Refusing: abort latched, clear it by hand");
+            return;
+          }
+          if (!id(enable_filling).state) return;
+
+          // Permission. Anything other than an explicit true is a no.
+          if (!id(fill_permitted).state) {
+            if (manual) ESP_LOGW("fill", "Refusing: nobody home");
+            return;
+          }
+          if (!api_is_connected()) {
+            ESP_LOGW("fill", "Refusing: no API connection");
+            return;
+          }
+
+          // The float must not already be sitting in water.
+          if (id(float_tripped).state) {
+            ESP_LOGW("fill", "Refusing: float switch is tripped");
+            return;
+          }
+
+          // Both probes must be answering.
+          uint32_t now = millis();
+          if (isnan(id(upper_level).state) || isnan(id(lower_level).state)
+              || (now - id(upper_last_ms)) > ${probe_stale_ms}
+              || (now - id(lower_last_ms)) > ${probe_stale_ms}) {
+            ESP_LOGW("fill", "Refusing: probe data stale");
+            return;
+          }
+
+          // Automatic fills wait for the lower chamber to run down.
+          // A manual press skips that but not any safety check.
+          if (!manual && id(lower_level).state > ${fill_below_cm}) return;
+
+          float allowed = id(allowed_cm).state;
+          if (isnan(allowed) || allowed < ${min_fill_cm}) {
+            if (manual) ESP_LOGW("fill", "Refusing: only %.1f cm allowed",
+                                 allowed);
+            return;
+          }
+
+          id(fill_target_upper_cm) = id(upper_level).state + allowed;
+          id(fill_allowed_ml) = allowed * ${ml_per_cm};
+
+          // Stop 3: expected duration for THIS fill, plus slack and
+          // valve travel, never above the hard ceiling.
+          float timeout_s = (id(fill_allowed_ml) / 1000.0f)
+                            / ${expected_flow_lpm} * 60.0f
+                            * ${timeout_factor} + ${valve_travel_s};
+          if (timeout_s > ${max_fill_seconds}) timeout_s = ${max_fill_seconds};
+          id(fill_timeout_ms) = (uint32_t)(timeout_s * 1000.0f);
+
+          id(fill_start_pulses) = isnan(id(flow_total).state)
+                                    ? 0 : id(flow_total).state;
+          id(fill_start_ms) = now;
+          id(fill_active) = true;
+
+          ESP_LOGI("fill", "Starting: %.1f cm (%.0f mL), upper %.1f -> %.1f, timeout %.0f s",
+                   allowed, id(fill_allowed_ml),
+                   id(upper_level).state, id(fill_target_upper_cm),
+                   timeout_s);
+      - if:
+          condition:
+            lambda: return id(fill_active);
+          then:
+            # Enable the open circuit (K2) first, then command open (K1).
+            - switch.turn_on: valve_power
+            - delay: 200ms
+            - switch.turn_on: valve_open_cmd
+
+  - id: stop_fill
+    parameters:
+      reason: string
+    then:
+      - lambda: |-
+          if (id(fill_active)) {
+            float litres = (id(flow_total).state - id(fill_start_pulses))
+                           / ${pulses_per_litre};
+            ESP_LOGI("fill", "Stopping (%s). Added %.2f L",
+                     reason.c_str(), litres);
+          }
+          id(fill_active) = false;
+      - switch.turn_off: valve_open_cmd
+      # Hold K2 on through the valve's FULL closing travel, then drop
+      # it so an idle welded contact cannot drive the valve open. This
+      # delay MUST exceed the measured travel time (15 s on the label)
+      # or K2 breaks the circuit mid-travel and the valve freezes part
+      # way. Re-measure after the body swap.
+      #
+      # valve_power staying on also tells the leak check below that the
+      # valve is still travelling closed and water may still flow.
+      - delay: ${valve_travel_hold}
+      - switch.turn_off: valve_power
+
+  - id: abort_fill
+    parameters:
+      reason: string
+    then:
+      - lambda: |-
+          ESP_LOGE("fill", "ABORT: %s", reason.c_str());
+          id(abort_latched) = true;
+          if (id(cal_active)) {
+            ESP_LOGE("cal", "Calibration run aborted, discard this run");
+            id(cal_active) = false;
+          }
+      # Kill a running calibration so it cannot reopen or drop K2 early.
+      # stop_fill then closes the valve with the normal travel hold.
+      - script.stop: cal_run
+      - script.execute:
+          id: stop_fill
+          reason: !lambda return reason;
+
+  # Calibration run. See "Calibration mode" in the header.
+  - id: cal_run
+    mode: single
+    then:
+      - lambda: |-
+          if (id(fill_active) || id(cal_active)) {
+            ESP_LOGW("cal", "Refusing: fill or calibration already running");
+            return;
+          }
+          if (id(abort_latched)) {
+            ESP_LOGW("cal", "Refusing: abort latched, clear it by hand");
+            return;
+          }
+          if (id(valve_power).state) {
+            ESP_LOGW("cal", "Refusing: valve still closing from the last run");
+            return;
+          }
+          if (id(float_tripped).state) {
+            ESP_LOGW("cal", "Refusing: float switch is tripped");
+            return;
+          }
+          if (!api_is_connected()) {
+            ESP_LOGW("cal", "Refusing: no API connection");
+            return;
+          }
+          id(cal_start_pulses) = isnan(id(flow_total).state)
+                                   ? 0 : id(flow_total).state;
+          id(cal_total_pulses).publish_state(NAN);
+          id(cal_window_ppm).publish_state(NAN);
+          auto call = id(cal_weight).make_call();
+          call.set_value(0);
+          call.perform();
+          id(cal_active) = true;
+          ESP_LOGI("cal", "Calibration run: %.0f s window after %s settle",
+                   id(cal_run_time).state, "${cal_settle}");
+      - if:
+          condition:
+            lambda: return id(cal_active);
+          then:
+            - switch.turn_on: valve_power
+            - delay: 200ms
+            - switch.turn_on: valve_open_cmd
+            - delay: ${cal_settle}
+            - lambda: |-
+                id(cal_window_pulses) = id(flow_total).state;
+                id(cal_window_ms) = millis();
+            - delay: !lambda return (uint32_t)(id(cal_run_time).state * 1000.0f);
+            - lambda: |-
+                float dp = id(flow_total).state - id(cal_window_pulses);
+                float dt_min = (millis() - id(cal_window_ms)) / 60000.0f;
+                float ppm = dt_min > 0 ? dp / dt_min : NAN;
+                id(cal_window_ppm).publish_state(ppm);
+                ESP_LOGI("cal", "Window: %.0f pulses in %.1f s = %.0f pulses/min",
+                         dp, dt_min * 60.0f, ppm);
+            - switch.turn_off: valve_open_cmd
+            # Same hold as stop_fill. The bucket also catches the water
+            # that passes while the valve closes, so the pulse total
+            # runs until the hold is over.
+            - delay: ${valve_travel_hold}
+            - switch.turn_off: valve_power
+            - lambda: |-
+                float total = id(flow_total).state - id(cal_start_pulses);
+                id(cal_total_pulses).publish_state(total);
+                id(cal_active) = false;
+                ESP_LOGI("cal", "Done: %.0f pulses in total. Weigh the bucket and enter grams",
+                         total);
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          // A calibration run needs a live API too: it is driven from
+          // HA and nobody should run water into a bucket blind.
+          if (id(cal_active) && !api_is_connected()) {
+            id(abort_fill)->execute("API connection lost during calibration");
+            return;
+          }
+
+          if (!id(fill_active)) return;
+          uint32_t elapsed = millis() - id(fill_start_ms);
+
+          // --- Aborts: end the fill AND refuse to restart ------------
+
+          if (!id(fill_permitted).state) {
+            id(abort_fill)->execute("permission withdrawn");
+            return;
+          }
+          if (!api_is_connected()) {
+            id(abort_fill)->execute("API connection lost");
+            return;
+          }
+          uint32_t now = millis();
+          if ((now - id(upper_last_ms)) > ${probe_stale_ms}) {
+            id(abort_fill)->execute("upper probe stale");
+            return;
+          }
+          if ((now - id(lower_last_ms)) > ${probe_stale_ms}) {
+            id(abort_fill)->execute("lower probe stale");
+            return;
+          }
+          // Physics check. If the upper probe reads far below where the
+          // fill started, something is wrong with a probe or the plumbing.
+          if (id(upper_level).state < (id(fill_target_upper_cm)
+                                       - ${upper_full_cm})) {
+            id(abort_fill)->execute("upper level implausible");
+            return;
+          }
+          // No water arriving when it should be. The grace period MUST
+          // exceed the valve's travel time or this fires before the
+          // valve has finished opening.
+          if (elapsed > ${no_flow_grace_ms}
+              && id(flow_rate).state < 0.1) {
+            id(abort_fill)->execute("no flow with valve open");
+            return;
+          }
+          // Stop 3. Reaching it means the level and volume stops both
+          // failed to fire, so it latches.
+          if (elapsed > id(fill_timeout_ms)) {
+            id(abort_fill)->execute("fill timeout");
+            return;
+          }
+
+          // --- Stops: end the fill normally -------------------------
+
+          if (id(upper_level).state >= id(fill_target_upper_cm)) {
+            id(stop_fill)->execute("upper target reached");
+            return;
+          }
+          float ml = (id(flow_total).state - id(fill_start_pulses))
+                     / ${pulses_per_litre} * 1000.0;
+          if (ml >= id(fill_allowed_ml)) {
+            id(stop_fill)->execute("volume reached");
+            return;
+          }
+
+  # Automatic trigger. Deliberately slow: nothing here is urgent, and a
+  # 30 s poll means a transient sensor glitch cannot start a fill.
+  - interval: 30s
+    then:
+      - script.execute:
+          id: try_start_fill
+          manual: false
+
+  # Leak check. Water moving with the valves closed means a valve is
+  # passing, jammed, or a relay contact has welded. Latch it and shout.
+  #
+  # Skipped while valve_power is still on: that is the valve_travel_hold
+  # window after a stop, when the valve is still travelling closed and
+  # water legitimately keeps flowing. A calibration run keeps
+  # valve_power on throughout, so it is skipped then too.
+  #
+  # The flow sensor sits upstream of the valves and never drains, so a
+  # reading here after the hold is real flow through closed valves.
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            and:
+              - lambda: return !id(fill_active);
+              - lambda: return !id(valve_power).state;
+              - lambda: return !isnan(id(flow_rate).state)
+                               && id(flow_rate).state > 0.2;
+          then:
+            - lambda: |-
+                if (!id(abort_latched)) {
+                  ESP_LOGE("fill", "FLOW DETECTED WITH VALVE CLOSED");
+                  id(abort_latched) = true;
+                }
+            - switch.turn_off: valve_open_cmd
+            - switch.turn_off: valve_power
