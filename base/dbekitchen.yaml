@@ -1,3 +1,10 @@
+# Read by the Fleet for ESPHome add-on. Do not remove.
+# esphome-fleet:
+#   schedule: 0 10 */7 * *
+#   schedule_enabled: true
+#   schedule_tz: Europe/Amsterdam
+#   schedule_last_run: '2026-11-22T09:00:00.855684+00:00'
+
 substitutions:
   device_name: dbe-kitchen
   device_description: DBE Kitchen
@@ -6,6 +13,7 @@ substitutions:
   device_key: !secret 'dbekitchen_key'
   friendly_name: DBE Kitchen
   area: Kitchen
+  
   # LOLIN S2 mini instead of a D1 mini (pins per M1 socket position)
   pin_onewire_1: GPIO35
   pin_onewire_2: GPIO11
@@ -15,18 +23,22 @@ substitutions:
   pin_status_led: GPIO15
   status_led_inverted: 'false'
   pwm_platform: ledc
+
 esphome:
   name: ${device_name}
   area: ${area}
   friendly_name: ${friendly_name}
   comment: ${device_description}
+
 esp32:
   board: lolin_s2_mini
   variant: esp32s2
   framework:
     type: esp-idf
+
 logger:
   level: DEBUG
+
 packages:
   Generic_config:
     url: https://github.com/BarBaar44/ESPHome
