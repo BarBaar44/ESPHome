@@ -8,13 +8,21 @@
 substitutions:
   device_name: "dbefront"
   device_description: DBE Livingroom Front
-  dallas_1_ID: "0x1b00000069e9d528"
-  dallas_2_ID: "0xb900000093b9f028"
   WIFI_passwd: !secret wifi_password
   fallback_passwd: !secret wifi_bck
   device_key: !secret dbefront_key
   friendly_name: "DBE Front"
   area: "Living Room"
+  # v3 board: LOLIN S2 mini (pins per M1 socket position, same as DBE Kitchen).
+  # One sensor per 1-Wire bus, so no Dallas addresses are needed.
+  pin_onewire_1: GPIO35
+  pin_onewire_2: GPIO11
+  pin_fan_switch: GPIO33
+  pin_fan_pwm: GPIO9
+  pin_fan_tach: GPIO7
+  pin_status_led: GPIO15
+  status_led_inverted: 'false'
+  pwm_platform: ledc
 
 esphome:
   name: '${device_name}'
@@ -22,8 +30,11 @@ esphome:
   friendly_name: '${friendly_name}'
   comment: '${device_description}'
 
-esp8266:
-  board: d1_mini
+esp32:
+  board: lolin_s2_mini
+  variant: esp32s2
+  framework:
+    type: esp-idf
 
 # Enable logging
 logger:
@@ -32,5 +43,5 @@ logger:
 packages:
   Generic_config:
     url: https://github.com/BarBaar44/ESPHome
-    files: [generic/wifi.yml, generic/api_ota.yml, generic/generic_sensors.yml, generic/restartbutton.yml, DBE/DBEmain.yml]
+    files: [generic/wifi.yml, generic/api_ota.yml, generic/generic_sensors.yml, generic/restartbutton.yml, DBE/DBEmainV3.yml]
     refresh: 0d
