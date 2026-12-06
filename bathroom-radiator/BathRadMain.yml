@@ -1,0 +1,356 @@
+######################################################
+# Bathroom radiator: battery powered pipe sensors
+#
+# Seeed XIAO ESP32C3, 18650 Li-ion on the BAT pads, two DS18B20 on
+# separate OneWire buses (one per pipe, no addresses: either sensor on
+# either pipe, the warmer one is taken as supply, as on DBE).
+#
+# Every ${wake_s} s the board wakes with WiFi OFF, reads both pipes and
+# the battery (about 0.5 s), and decides:
+#   * nothing going on: straight back to sleep, WiFi never starts
+#   * otherwise: WiFi on, report to HA, back to sleep
+# Reasons to connect (shown in HA as "Wake reason"):
+#   warm      warmer pipe >= trigger_temp
+#   rising    warmer pipe rose >= rise_k since the previous wake
+#   heating   still in heating mode from the previous report
+#   heartbeat every heartbeat_wakes wakes (battery, alive, boiler check)
+#   boot      power on, flash, restart or the XIAO RESET button
+#             (stays awake manual_awake_s)
+# On every report the board asks HA whether the boiler's central heating
+# is active (boiler_ch_entity). If so it stays in heating mode and reports
+# every wake, even when the pipes are still cold (TRV closed).
+#
+# Stay awake for OTA: turn on stay_awake_entity in HA. The board sees it
+# at its next report (at most heartbeat_wakes x wake_s later), or open
+# the lid and press RESET on the XIAO.
+#
+# Firmware and wiring: see BATH-sensor-v1.md in the DBE project.
+######################################################
+
+substitutions:
+  # XIAO ESP32C3 pins (Dx = XIAO silkscreen)
+  pin_onewire_1: GPIO6        # D4, J1
+  pin_onewire_2: GPIO10       # D10, J2 (was D5; moved for the perfboard layout 2026-12-06)
+  pin_battery: GPIO3          # D1 / A1, ADC1 (ADC2 does not work with WiFi)
+  # Timing
+  wake_s: '180'               # wake interval, seconds
+  heartbeat_wakes: '5'        # report at least every 5 wakes (15 min)
+  manual_awake_s: '300'       # awake time after boot or RESET
+  low_batt_sleep_s: '21600'   # sleep 6 h when the battery is low
+  # Decision thresholds
+  trigger_temp: '28.0'        # warmer pipe at or above this: heating
+  rise_k: '1.0'               # warmer pipe rose this much: heating starts
+  low_batt_v: '3.30'          # below this: report, then sleep long
+  battery_divider: '2.0'      # 1M / 1M; calibrate against a multimeter
+  # Home Assistant entities
+  boiler_ch_entity: binary_sensor.main_thermostat_central_heating_active
+  stay_awake_entity: input_boolean.bathroom_radiator_stay_awake
+
+wifi:
+  enable_on_boot: false       # started by wake_cycle only when needed
+
+deep_sleep:
+  id: deep_sleep_ctrl
+  # Safety net: if wake_cycle ever hangs, sleep anyway after 60 s.
+  run_duration: 60s
+  sleep_duration: ${wake_s}s
+
+# State kept across deep sleep in RTC memory (storage: rtc), so no flash
+# writes on every wake. Lost on power loss or flashing, which is fine:
+# the next wake starts fresh.
+globals:
+  - id: last_hot
+    type: float
+    restore_value: true
+    storage: rtc
+    initial_value: '-100.0'
+  - id: wakes_since_report
+    type: int
+    restore_value: true
+    storage: rtc
+    initial_value: '0'
+  - id: heating_mode
+    type: bool
+    restore_value: true
+    storage: rtc
+    initial_value: 'false'
+  # Per wake only
+  - id: hot_now
+    type: float
+    initial_value: 'NAN'
+  - id: do_connect
+    type: bool
+    initial_value: 'false'
+  - id: manual_wake
+    type: bool
+    initial_value: 'false'
+  - id: wake_reason
+    type: std::string
+    initial_value: '""'
+
+one_wire:
+  - platform: gpio
+    pin: ${pin_onewire_1}
+    id: ow_1
+  - platform: gpio
+    pin: ${pin_onewire_2}
+    id: ow_2
+
+sensor:
+  # Raw sensors, read on demand only. 11 bit: 375 ms, 0.125 °C steps.
+  - platform: dallas_temp
+    one_wire_id: ow_1
+    index: 0
+    id: temp_1
+    name: Pipe 1
+    resolution: 11
+    update_interval: never
+    accuracy_decimals: 1
+    entity_category: diagnostic
+  - platform: dallas_temp
+    one_wire_id: ow_2
+    index: 0
+    id: temp_2
+    name: Pipe 2
+    resolution: 11
+    update_interval: never
+    accuracy_decimals: 1
+    entity_category: diagnostic
+
+  # Warmer pipe = supply, colder pipe = return
+  - platform: template
+    id: supply_temp
+    name: Supply temperature
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    lambda: |-
+      float a = id(temp_1).state, b = id(temp_2).state;
+      if (std::isnan(a)) return b;
+      if (std::isnan(b)) return a;
+      return std::max(a, b);
+  - platform: template
+    id: return_temp
+    name: Return temperature
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    lambda: |-
+      float a = id(temp_1).state, b = id(temp_2).state;
+      if (std::isnan(a) || std::isnan(b)) return NAN;
+      return std::min(a, b);
+  - platform: template
+    id: delta_t
+    name: Delta T
+    unit_of_measurement: K
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    lambda: |-
+      float a = id(temp_1).state, b = id(temp_2).state;
+      if (std::isnan(a) || std::isnan(b)) return NAN;
+      return std::fabs(a - b);
+
+  - platform: adc
+    id: battery_voltage
+    name: Battery voltage
+    pin: ${pin_battery}
+    attenuation: 12db
+    samples: 16
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: V
+    device_class: voltage
+    entity_category: diagnostic
+    filters:
+      - multiply: ${battery_divider}
+  - platform: template
+    id: battery_level
+    name: Battery
+    unit_of_measurement: '%'
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+    lambda: |-
+      float v = id(battery_voltage).state;
+      if (std::isnan(v)) return NAN;
+      // Rough Li-ion curve: 3.30 V empty, 4.15 V full
+      float pct = (v - 3.30f) / (4.15f - 3.30f) * 100.0f;
+      return std::clamp(pct, 0.0f, 100.0f);
+
+  - platform: wifi_signal
+    id: wifi_signal_db
+    name: WiFi signal
+    update_interval: never
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: homeassistant
+    id: ha_ch_active
+    entity_id: ${boiler_ch_entity}
+    internal: true
+  - platform: homeassistant
+    id: ha_stay_awake
+    entity_id: ${stay_awake_entity}
+    internal: true
+  - platform: template
+    id: heating_active
+    name: Heating mode
+
+text_sensor:
+  - platform: template
+    id: wake_reason_text
+    name: Wake reason
+    update_interval: never
+    entity_category: diagnostic
+
+script:
+  # Read pipes and battery (WiFi off), then publish to the template sensors.
+  - id: read_sensors
+    mode: single
+    then:
+      - component.update: temp_1
+      - component.update: temp_2
+      - component.update: battery_voltage
+      - wait_until:
+          condition:
+            lambda: 'return !std::isnan(id(temp_1).state) && !std::isnan(id(temp_2).state);'
+          timeout: 1500ms
+      - component.update: supply_temp
+      - component.update: return_temp
+      - component.update: delta_t
+      - component.update: battery_level
+
+  - id: wake_cycle
+    mode: single
+    then:
+      - script.execute: read_sensors
+      - script.wait: read_sensors
+
+      # Decide whether to start WiFi
+      - lambda: |-
+          float a = id(temp_1).state, b = id(temp_2).state;
+          float hot = std::isnan(a) ? b : (std::isnan(b) ? a : std::max(a, b));
+          id(hot_now) = hot;
+
+          bool warm = !std::isnan(hot) && hot >= ${trigger_temp};
+          bool rising = !std::isnan(hot) && id(last_hot) > -50.0f &&
+                        (hot - id(last_hot)) >= ${rise_k};
+          if (!std::isnan(hot)) id(last_hot) = hot;
+
+          id(wakes_since_report) += 1;
+          bool heartbeat = id(wakes_since_report) >= ${heartbeat_wakes};
+
+          // Not a timer wake: power on, flash, restart or RESET button
+          bool boot = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER;
+          id(manual_wake) = boot;
+
+          std::string r;
+          if (boot) r = "boot";
+          else if (warm) r = "warm";
+          else if (rising) r = "rising";
+          else if (id(heating_mode)) r = "heating";
+          else if (heartbeat) r = "heartbeat";
+          id(wake_reason) = r;
+          id(do_connect) = !r.empty();
+
+          ESP_LOGI("bathrad", "hot %.2f, warm %d, rising %d, heating %d, wakes %d, reason '%s'",
+                   hot, warm, rising, id(heating_mode), id(wakes_since_report), r.c_str());
+
+      - if:
+          condition:
+            lambda: 'return !id(do_connect);'
+          then:
+            - script.execute: go_to_sleep
+          else:
+            - text_sensor.template.publish:
+                id: wake_reason_text
+                state: !lambda 'return id(wake_reason);'
+            - wifi.enable:
+            - wait_until:
+                condition:
+                  api.connected:
+                timeout: 15s
+            # Next report at the next heartbeat at the latest, also when
+            # this attempt failed (no endless retries on a dead AP).
+            - lambda: 'id(wakes_since_report) = 0;'
+            - if:
+                condition:
+                  api.connected:
+                then:
+                  - component.update: wifi_signal_db
+                  # HA sends its entity states right after subscribing
+                  - wait_until:
+                      condition:
+                        lambda: 'return id(ha_ch_active).has_state() && id(ha_stay_awake).has_state();'
+                      timeout: 3s
+                  - lambda: |-
+                      bool ch = id(ha_ch_active).has_state() && id(ha_ch_active).state;
+                      float hot = id(hot_now);
+                      bool warm = !std::isnan(hot) && hot >= ${trigger_temp};
+                      bool rising = id(wake_reason) == "rising";
+                      id(heating_mode) = warm || rising || ch;
+                      ESP_LOGI("bathrad", "boiler CH %d, heating mode %d", ch, id(heating_mode));
+                  - binary_sensor.template.publish:
+                      id: heating_active
+                      state: !lambda 'return id(heating_mode);'
+                  # Let the states go out before the radio switches off
+                  - delay: 1s
+            - script.execute: stay_awake_if_asked
+            - script.wait: stay_awake_if_asked
+            - script.execute: go_to_sleep
+
+  # Boot or the HA flag: stay online for OTA and logs.
+  - id: stay_awake_if_asked
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              bool flag = id(ha_stay_awake).has_state() && id(ha_stay_awake).state;
+              return flag || id(manual_wake);
+          then:
+            - deep_sleep.prevent: deep_sleep_ctrl
+            - logger.log:
+                level: INFO
+                tag: bathrad
+                format: "Staying awake"
+            - wait_until:
+                condition:
+                  lambda: |-
+                    bool flag = id(ha_stay_awake).has_state() && id(ha_stay_awake).state;
+                    bool manual = id(manual_wake) && millis() < ${manual_awake_s} * 1000UL;
+                    return !flag && !manual;
+            - deep_sleep.allow: deep_sleep_ctrl
+
+  - id: go_to_sleep
+    mode: single
+    then:
+      # Globals are saved to RTC memory on shutdown, just before sleeping
+      - deep_sleep.enter:
+          id: deep_sleep_ctrl
+          sleep_duration: !lambda |-
+            float v = id(battery_voltage).state;
+            if (!std::isnan(v) && v < ${low_batt_v}) {
+              ESP_LOGW("bathrad", "Battery low (%.2f V), long sleep", v);
+              return ${low_batt_sleep_s} * 1000UL;
+            }
+            return ${wake_s} * 1000UL;
+
+# While awake for OTA, keep the readings fresh
+interval:
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            api.connected:
+          then:
+            - script.execute: read_sensors
+            - script.wait: read_sensors
+            - component.update: wifi_signal_db
