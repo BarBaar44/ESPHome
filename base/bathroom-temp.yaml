@@ -1,0 +1,38 @@
+substitutions:
+  device_name: bathradiator
+  device_description: "Bath Radiator"
+  WIFI_passwd: !secret wifi_password
+  fallback_passwd: !secret wifi_bck
+  friendly_name: "Bath Radiator"
+  device_key: !secret bathradiator_key
+  area: "Bathroom"
+  # BENCH ONLY: cell empty, battery reading meaningless.
+  # Without this a low reading sends the board into a 6 h sleep.
+  # REMOVE once the cell is charged and fitted.
+  low_batt_v: "0"
+
+esphome:
+  name: bath-radiator
+  area: '${area}'
+  friendly_name: '${device_description}'
+  comment: '${device_description}'
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: wake_cycle
+
+esp32:
+  board: seeed_xiao_esp32c3
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+# Enable logging
+logger:
+  level: DEBUG
+
+packages:
+  Generic_config:
+    url: https://github.com/BarBaar44/ESPHome
+    files: [generic/wifi.yml, generic/api_ota.yml, generic/restartbutton.yml, bathroom-radiator/BathRadMain.yml]
+    refresh: 0d
