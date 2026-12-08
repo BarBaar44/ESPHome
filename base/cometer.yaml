@@ -3,7 +3,7 @@
 #   schedule: 0 10 */7 * *
 #   schedule_enabled: true
 #   schedule_tz: Europe/Amsterdam
-#   schedule_last_run: '2026-12-01T09:00:00.537494+00:00'
+#   schedule_last_run: '2026-12-08T09:00:00.552447+00:00'
 
 substitutions:
   device_name: airqualitymeter
