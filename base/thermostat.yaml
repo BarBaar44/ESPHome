@@ -64,26 +64,65 @@ output:
   # is a fraction of the limit, so a lower limit also means gentler heating
   # with the same Kp and Ki; to keep the old response, scale Kp, Ki and Kd by
   # old limit / new limit. 0 stays 0 (boiler off).
+  # In flow setpoint mode (below) the PID's output is ignored.
   - platform: template
     id: ch_flow_request
     type: float
     write_action:
-      - output.set_level:
-          id: t_set
-          level: !lambda |-
-            float limit = id(max_flow).state;
-            if (isnan(limit)) limit = 40;
-            return state * limit / 100.0;
-      # The flow asked for, in degC, so Home Assistant can check it stays at
-      # the limit (Cloudless Multiroom Thermostat: Requested flow temperature)
-      - sensor.template.publish:
-          id: flow_request
-          state: !lambda |-
-            float limit = id(max_flow).state;
-            if (isnan(limit)) limit = 40;
-            return state * limit;
+      - if:
+          condition:
+            switch.is_off: flow_mode
+          then:
+            - output.set_level:
+                id: t_set
+                level: !lambda |-
+                  float limit = id(max_flow).state;
+                  if (isnan(limit)) limit = 40;
+                  return state * limit / 100.0;
+            # The flow asked for, in degC, so Home Assistant can check it stays at
+            # the limit (Cloudless Multiroom Thermostat: Requested flow temperature)
+            - sensor.template.publish:
+                id: flow_request
+                state: !lambda |-
+                  float limit = id(max_flow).state;
+                  if (isnan(limit)) limit = 40;
+                  return state * limit;
+
+# Flow setpoint mode (Cloudless Multiroom Thermostat: Flow from the
+# integration, a PID per room): Home Assistant sends the flow temperature
+# itself, every minute, and this thermostat only passes it on, capped at the
+# flow limit. Fail safe: no new value for 5 minutes (Home Assistant or the API
+# gone) means 0, boiler off. Switch the mode off to go back to the PID above.
+globals:
+  - id: flow_setpoint_at
+    type: uint32_t
+    initial_value: "0"
 
 script:
+  - id: apply_flow_setpoint
+    then:
+      - if:
+          condition:
+            switch.is_on: flow_mode
+          then:
+            - output.set_level:
+                id: t_set
+                level: !lambda |-
+                  float limit = id(max_flow).state;
+                  if (isnan(limit)) limit = 40;
+                  float wanted = id(flow_setpoint).state;
+                  bool fresh = id(flow_setpoint_at) != 0 && millis() - id(flow_setpoint_at) < 5UL * 60UL * 1000UL;
+                  if (!fresh || isnan(wanted) || wanted <= 0) return 0.0f;
+                  return std::min(wanted, limit) / 100.0f;
+            - sensor.template.publish:
+                id: flow_request
+                state: !lambda |-
+                  float limit = id(max_flow).state;
+                  if (isnan(limit)) limit = 40;
+                  float wanted = id(flow_setpoint).state;
+                  bool fresh = id(flow_setpoint_at) != 0 && millis() - id(flow_setpoint_at) < 5UL * 60UL * 1000UL;
+                  if (!fresh || isnan(wanted) || wanted <= 0) return 0.0f;
+                  return std::min(wanted, limit);
   - id: apply_pid_params
     then:
       - climate.pid.set_control_parameters:
@@ -94,6 +133,24 @@ script:
 
 # main_climate tuning, adjustable from Home Assistant without reflashing
 number:
+  # Flow setpoint mode: the flow temperature Home Assistant asks for. Point
+  # the integration's "Flow setpoint" field at this entity. Not restored: after
+  # a restart nothing heats until Home Assistant sends a new value.
+  - platform: template
+    name: "Central heating flow setpoint"
+    id: flow_setpoint
+    entity_category: config
+    unit_of_measurement: "°C"
+    device_class: temperature
+    optimistic: true
+    restore_value: false
+    initial_value: 0
+    min_value: 0
+    max_value: 80
+    step: 0.5
+    on_value:
+      - lambda: 'id(flow_setpoint_at) = millis();'
+      - script.execute: apply_flow_setpoint
   # Highest flow temperature the thermostat asks for. Point the integration's
   # "Boiler maximum flow temperature" field at this entity, so warm-ups with
   # different limits are kept apart and the PID advice limits follow it.
@@ -289,6 +346,23 @@ switch:
       name: "Domestic Hot Water enabled"
     otc_active:
       name: "Outside temperature compensation active"
+  # Flow setpoint mode on: follow "Central heating flow setpoint" instead of
+  # the PID. The integration's "Flow setpoint mode" field turns it on and off.
+  - platform: template
+    name: "Central heating flow setpoint mode"
+    id: flow_mode
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - script.execute: apply_flow_setpoint
+    on_turn_off:
+      - output.set_level:
+          id: t_set
+          level: 0
+      - sensor.template.publish:
+          id: flow_request
+          state: 0
 
 climate:
   - platform: pid
@@ -314,6 +388,11 @@ climate:
 # (The API's reboot_timeout, 15 min by default, also ends it, unless set
 # to 0s.)
 interval:
+  # Flow setpoint mode: apply the setpoint again, which also ends it 5 minutes
+  # after the last value from Home Assistant
+  - interval: 30s
+    then:
+      - script.execute: apply_flow_setpoint
   - interval: 30s
     then:
       - lambda: |-
