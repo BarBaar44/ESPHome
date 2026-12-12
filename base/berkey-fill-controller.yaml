@@ -59,14 +59,15 @@
 # So the volume you may add is bounded by the LOWER chamber's
 # headroom, not by the upper chamber's capacity:
 #
-#   allowed_cm = (lower_full - lower_now) - upper_now - safety_margin
+#   allowed = (lower_full - lower_now - safety_margin) x lower mL/cm
+#             - upper_now x upper mL/cm           (in mL, 12 Dec 2026)
 #
-# Both chambers are 21.6 cm across, so 1 cm = 366 mL in an EMPTY
-# chamber. The filter elements stand in the upper chamber and take up
-# space (2 elements now, 3 later), so 1 upper cm holds LESS than
-# 366 mL. Working in centimetres therefore overestimates the water in
-# the upper chamber and underfills slightly: the safe direction. To be
-# replaced by separate upper/lower mL per cm once measured.
+# The sum is done in millilitres, because a cm is not the same volume
+# in both chambers: the lower (empty, 21.6 cm across) holds 366 mL per
+# cm; the upper holds about 290 because the filter elements stand in
+# it (measured 12 Dec 2026 with 2 elements). The result is shown as cm
+# of UPPER level ("Allowed addition"). Mixing cm of both chambers, as
+# before, counted the upper's water 26 % too high.
 #
 # ── Three independent stops ─────────────────────────────────────────
 #   1. Upper level reaches target        (needs the upper probe)
@@ -187,15 +188,16 @@ substitutions:
   area: "Kitchen"
 
   # --- Chamber geometry, measured -----------------------------------
-  ml_per_cm: "366"              # 21.6 cm diameter, EMPTY chamber. True
-                                # for the lower; the upper holds less
-                                # per cm because of the elements (see
-                                # header). Conservative for now.
+  ml_per_cm: "366"              # LOWER chamber: 21.6 cm diameter, empty
+  upper_ml_per_cm: "290"        # UPPER chamber with 2 elements, measured
+                                # 12 Dec 2026: 3.5 L raised it 2.2 -> 14.4.
+                                # A third element lowers it a little
 
   # --- Levels, measured 23 Nov 2026 ---------------------------------
-  lower_full_cm: "18.0"         # overflow at 19.0. With safety_margin
-                                # the lower ends near 14.5 after a
-                                # normal fill, about 16 at worst
+  lower_full_cm: "18.5"         # overflow at 19.0 (23 Nov 2026). 18.5
+                                # chosen 12 Dec 2026. With safety_margin
+                                # the lower ends near 16.5 after a full
+                                # fill, about 18.0 at worst
   upper_full_cm: "17.5"         # float trips at 18.2 (measured 12 Dec
                                 # 2026; 17.6 on 23 Nov). Normal stop
                                 # near 17.0 (17.5 minus upper_margin_cm)
@@ -203,12 +205,12 @@ substitutions:
                                 # Empty reads -0.4
 
   # --- Safety ---------------------------------------------------------
-  # 15 s travel at the 2.1 L/min setting = ~525 mL = ~1.4 cm of
-  # overshoot. 3.5 cm leaves real margin on top of that. The backup
-  # solenoid cuts the real overshoot to a few mL; keep the margin
-  # anyway. Can drop to about 2.0 once the solenoid has proven itself.
-  safety_margin_cm: "3.5"       # LOWER chamber margin. The lower has no
-                                # hardware cutout, so it keeps the big one
+  # LOWER chamber margin (12 Dec 2026: 3.5 -> 2.0, now that the sum is
+  # in mL). It covers the fill overshoot, which all ends up below: a
+  # normal stop about 250 mL (0.7 cm here), a stuck open solenoid with
+  # the ball valve alone about 550 mL (1.5 cm), plus about 7 % flow
+  # count error at low pressure. The lower has no hardware cutout.
+  safety_margin_cm: "2.0"
   # Upper chamber margin (12 Dec 2026). The float stands behind it.
   # At 2.1 L/min (35 mL/s) and about 290 mL per cm in the upper
   # (measured 12 Dec, elements included): solenoid closing plus up to
