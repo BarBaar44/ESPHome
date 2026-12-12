@@ -80,7 +80,7 @@ modbus_controller:
 # device file that was not updated still builds with the documented
 # values instead of failing on an unknown ${...} in a lambda.
 substitutions:
-  upper_margin_cm: "2.0"
+  upper_margin_cm: "0.5"
   max_flow_lpm: "4.0"
   high_flow_s: "5"
 
