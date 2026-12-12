@@ -15,8 +15,10 @@
 # superseded; do not flash this file onto the breadboard build.
 #
 # STATE (23 Nov 2026): plumbed and wet. Level numbers set from
-# measurements (see substitutions). Backup solenoid (2W-160-15) found
-# defective and is being replaced by a JP Fluid Control ST-SA.
+# measurements (see substitutions). Backup solenoid (2W-160-15) stuck
+# closed under mains pressure a few times. 12 Dec 2026: it works and
+# STAYS; no replacement. If it sticks closed, "no flow with valve open"
+# aborts the fill within 25 s (the safe direction).
 # Calibration mode added (see "Calibration mode" below) for setting
 # the restrictor and measuring pulses_per_litre with a bucket.
 #
@@ -167,9 +169,10 @@
 # Measured 28 Nov 2026, installed:
 #   unrestricted flow 5.75 L/min, restricted 2.10 to 2.14 L/min,
 #   K 935 pulses per litre at that rate.
-# Leave enable_filling off until the replacement solenoid is fitted,
-# the valve is re-timed under pressure and the wet power loss test
-# has passed.
+# 12 Dec 2026: K confirmed, valve travel still 11 s under pressure,
+# wet power loss test skipped (the solenoid stops the flow at once).
+# Turn enable_filling on after one manual fill with the lower chamber
+# partly full has stopped on "Allowed addition", before the float.
 ########################################################################
 
 substitutions:
@@ -203,8 +206,7 @@ substitutions:
   # 15 s travel at the 2.1 L/min setting = ~525 mL = ~1.4 cm of
   # overshoot. 3.5 cm leaves real margin on top of that. The backup
   # solenoid cuts the real overshoot to a few mL; keep the margin
-  # anyway. Can drop to about 2.0 once the replacement solenoid has
-  # proven itself.
+  # anyway. Can drop to about 2.0 once the solenoid has proven itself.
   safety_margin_cm: "3.5"       # LOWER chamber margin. The lower has no
                                 # hardware cutout, so it keeps the big one
   # Upper chamber margin (12 Dec 2026). The float stands behind it.
