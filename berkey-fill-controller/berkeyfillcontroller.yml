@@ -74,6 +74,16 @@ modbus_controller:
     setup_priority: -10
     update_interval: 5s
 
+# --- Defaults ---------------------------------------------------------
+# Used only when the device file does not set them (the device file
+# wins). Settings added after 12 Dec 2026 get a default here, so a
+# device file that was not updated still builds with the documented
+# values instead of failing on an unknown ${...} in a lambda.
+substitutions:
+  upper_margin_cm: "2.0"
+  max_flow_lpm: "4.0"
+  high_flow_s: "5"
+
 # --- State ------------------------------------------------------------
 
 globals:
@@ -288,7 +298,7 @@ sensor:
       float headroom = ${lower_full_cm} - id(lower_level).state;
       float allowed = headroom - id(upper_level).state - ${safety_margin_cm};
       float upper_room = ${upper_full_cm} - id(upper_level).state
-                         - ${safety_margin_cm};
+                         - ${upper_margin_cm};
       if (allowed > upper_room) allowed = upper_room;
       return allowed < 0 ? 0.0 : allowed;
 
