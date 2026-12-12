@@ -87,6 +87,11 @@ globals:
     restore_value: no
     initial_value: "false"
 
+  - id: high_flow_count
+    type: int
+    restore_value: no
+    initial_value: "0"
+
   - id: fill_start_ms
     type: uint32_t
     restore_value: no
@@ -693,7 +698,10 @@ interval:
             return;
           }
 
-          if (!id(fill_active)) return;
+          if (!id(fill_active)) {
+            id(high_flow_count) = 0;
+            return;
+          }
           uint32_t elapsed = millis() - id(fill_start_ms);
 
           // --- Aborts: end the fill AND refuse to restart ------------
@@ -728,6 +736,17 @@ interval:
           if (elapsed > ${no_flow_grace_ms}
               && id(flow_rate).state < 0.1) {
             id(abort_fill)->execute("no flow with valve open");
+            return;
+          }
+          // Restrictor drifted open. Counted per 1 s tick and reset by
+          // any normal reading, so it needs high_flow_s seconds in a row.
+          if (id(flow_rate).state > ${max_flow_lpm}) {
+            id(high_flow_count) += 1;
+          } else {
+            id(high_flow_count) = 0;
+          }
+          if (id(high_flow_count) >= ${high_flow_s}) {
+            id(abort_fill)->execute("flow too high, check the restrictor");
             return;
           }
           // Stop 3. Reaching it means the level and volume stops both
