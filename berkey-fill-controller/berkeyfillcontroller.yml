@@ -81,6 +81,7 @@ modbus_controller:
 # values instead of failing on an unknown ${...} in a lambda.
 substitutions:
   upper_margin_cm: "0.5"
+  upper_ml_per_cm: "366"   # old behaviour (cm of both chambers equal)
   max_flow_lpm: "4.0"
   high_flow_s: "5"
 
@@ -295,8 +296,14 @@ sensor:
       if (isnan(id(upper_level).state) || isnan(id(lower_level).state)) {
         return 0.0;
       }
-      float headroom = ${lower_full_cm} - id(lower_level).state;
-      float allowed = headroom - id(upper_level).state - ${safety_margin_cm};
+      // In mL, because 1 cm holds less in the upper (elements) than
+      // in the lower. The result is cm of UPPER level.
+      float upper_now = id(upper_level).state < 0 ? 0.0f
+                                                  : id(upper_level).state;
+      float lower_free_ml = (${lower_full_cm} - id(lower_level).state
+                             - ${safety_margin_cm}) * ${ml_per_cm};
+      float allowed_ml = lower_free_ml - upper_now * ${upper_ml_per_cm};
+      float allowed = allowed_ml / ${upper_ml_per_cm};
       float upper_room = ${upper_full_cm} - id(upper_level).state
                          - ${upper_margin_cm};
       if (allowed > upper_room) allowed = upper_room;
@@ -560,7 +567,7 @@ script:
           }
 
           id(fill_target_upper_cm) = id(upper_level).state + allowed;
-          id(fill_allowed_ml) = allowed * ${ml_per_cm};
+          id(fill_allowed_ml) = allowed * ${upper_ml_per_cm};
 
           // Stop 3: expected duration for THIS fill, plus slack and
           // valve travel, never above the hard ceiling.
