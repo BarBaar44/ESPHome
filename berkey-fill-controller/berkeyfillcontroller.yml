@@ -454,9 +454,9 @@ switch:
     id: enable_filling
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
-    # Leave OFF until the replacement solenoid is fitted, the valve is
-    # re-timed under pressure and the wet power loss test has passed.
-    # Flow calibrated 28 Nov 2026.
+    # Turn ON after one manual fill with the lower chamber partly full
+    # has stopped on "Allowed addition" (see the device file header).
+    # Flow calibrated 28 Nov and 12 Dec 2026; the solenoid stays.
 
 button:
   - platform: template
