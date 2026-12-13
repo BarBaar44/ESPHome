@@ -85,10 +85,22 @@ substitutions:
   upper_hidden_ml: "0"     # old behaviour (layer under the probe ignored)
   max_flow_lpm: "4.0"
   high_flow_s: "5"
+  # One fill per cycle: re-arm when the lower is this far above
+  # fill_below_cm, or when the upper is below upper_empty_cm.
+  rearm_margin_cm: "0.5"
+  upper_empty_cm: "1.5"    # an empty upper reads about 0.7 to 1.0
 
 # --- State ------------------------------------------------------------
 
 globals:
+  # One fill per cycle. Set when any fill starts; cleared in the 30 s
+  # interval once that water has drained into the lower. While set, no
+  # automatic fill starts (manual "Fill now" still does).
+  - id: filled_this_cycle
+    type: bool
+    restore_value: yes
+    initial_value: "true"
+
   - id: fill_active
     type: bool
     restore_value: no
@@ -512,6 +524,7 @@ text_sensor:
       if (id(fill_active)) return {"filling"};
       if (!id(enable_filling).state) return {"disabled"};
       if (!id(fill_permitted).state) return {"waiting - nobody home"};
+      if (id(filled_this_cycle)) return {"idle - filled this cycle"};
       return {"idle"};
 
 # --- Logic ------------------------------------------------------------
@@ -562,6 +575,8 @@ script:
           // Automatic fills wait for the lower chamber to run down.
           // A manual press skips that but not any safety check.
           if (!manual && id(lower_level).state > ${fill_below_cm}) return;
+          // ...and only once per cycle (see filled_this_cycle).
+          if (!manual && id(filled_this_cycle)) return;
 
           float allowed = id(allowed_cm).state;
           if (isnan(allowed) || allowed < ${min_fill_cm}) {
@@ -585,6 +600,7 @@ script:
                                     ? 0 : id(flow_total).state;
           id(fill_start_ms) = now;
           id(fill_active) = true;
+          id(filled_this_cycle) = true;
 
           ESP_LOGI("fill", "Starting: %.1f cm (%.0f mL), upper %.1f -> %.1f, timeout %.0f s",
                    allowed, id(fill_allowed_ml),
@@ -794,6 +810,17 @@ interval:
   # 30 s poll means a transient sensor glitch cannot start a fill.
   - interval: 30s
     then:
+      # New cycle once the last fill's water is down in the lower, or
+      # the upper is empty anyway.
+      - lambda: |-
+          if (!id(filled_this_cycle) || id(fill_active)) return;
+          float lower = id(lower_level).state;
+          float upper = id(upper_level).state;
+          if ((!isnan(lower) && lower > ${fill_below_cm} + ${rearm_margin_cm})
+              || (!isnan(upper) && upper < ${upper_empty_cm})) {
+            id(filled_this_cycle) = false;
+            ESP_LOGI("fill", "New cycle: lower %.1f, upper %.1f", lower, upper);
+          }
       - script.execute:
           id: try_start_fill
           manual: false
