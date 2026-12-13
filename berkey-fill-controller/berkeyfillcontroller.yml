@@ -1,34 +1,12 @@
-# --- Logging ----------------------------------------------------------
-# INFO for day-to-day use.
-#
-# To chase a frame-level Modbus fault, set level: VERBOSE and
-# uncomment the logs: block below. The global level: is a CEILING;
-# anything above it is compiled out, so modbus: VERBOSE under logs:
-# does nothing unless level: is VERBOSE too.
-#
-# First boot on the PCB: run VERBOSE once and confirm the received
-# frames do NOT start with an echo of the outgoing request. With RE
-# tied high the THVD1406 should not echo; if it does, RE is not high.
+# Berkey fill controller. How it works, the hardware and calibration:
+# README.md in this folder. Settings: base/berkey-fill-controller.yaml.
 
+# For Modbus frame faults use level VERBOSE (the global level is a
+# ceiling) with logs: modbus: VERBOSE, modbus_controller: DEBUG.
 logger:
   level: INFO
-  # level: VERBOSE
-  # logs:
-  #   wifi: INFO
-  #   api: INFO
-  #   api.service: INFO
-  #   sensor: INFO
-  #   pulse_counter: INFO
-  #   switch: INFO
-  #   esp32: INFO
-  #   component: INFO
-  #   scheduler: INFO
-  #   modbus: VERBOSE
-  #   modbus_controller: DEBUG
 
-# --- Modbus bus -------------------------------------------------------
-# TX2/RX2 on the ESP32 (U4.9 / U4.10), straight to the THVD1406 at
-# 3V3. Probe wiring in J2/J3: red 24V, green GND, blue A, yellow B.
+# --- Modbus bus: two level probes, THVD1406 on TX2/RX2 ----------------
 
 uart:
   id: modbus_uart
@@ -38,26 +16,18 @@ uart:
   data_bits: 8
   parity: NONE
   stop_bits: 1
-  # Workaround for issue #17180. Forces the IDF UART to hand bytes over
-  # one at a time instead of in batches, so the inter-frame timer does
-  # not fire in the middle of a reply.
+  # ESPHome issue #17180: hand bytes over one at a time so the
+  # inter-frame timer does not fire mid-reply. No uart debug: block, it
+  # competes for the incoming bytes.
   rx_full_threshold: 1
   rx_timeout: 2
-  # Do not add a debug: block here. It is not a passive observer; it
-  # competes for the same incoming bytes. Use the logger logs: block
-  # above instead.
 
 modbus:
   id: modbus_bus
   uart_id: modbus_uart
   # No flow_control_pin: the THVD1406 switches direction by itself.
   send_wait_time: 500ms
-  # Quiet time on the bus before each request, for all devices on it.
-  # Replaces command_throttle on the controllers (deprecated, removed in
-  # 2027.2.0). 600 ms is ESPHome's default, written out so it is visible;
-  # the old 200 ms throttle also worked with these probes. Two requests
-  # every 5 s leaves plenty of room either way.
-  turnaround_time: 600ms
+  turnaround_time: 600ms        # quiet time before each request
 
 modbus_controller:
   - id: probe_upper
@@ -65,30 +35,12 @@ modbus_controller:
     modbus_id: modbus_bus
     setup_priority: -10
     update_interval: 5s
-    # Both probes share one bus. Request spacing is turnaround_time on
-    # the modbus: block above.
 
   - id: probe_lower
     address: 0x02
     modbus_id: modbus_bus
     setup_priority: -10
     update_interval: 5s
-
-# --- Defaults ---------------------------------------------------------
-# Used only when the device file does not set them (the device file
-# wins). Settings added after 12 Dec 2026 get a default here, so a
-# device file that was not updated still builds with the documented
-# values instead of failing on an unknown ${...} in a lambda.
-substitutions:
-  upper_margin_cm: "0.5"
-  upper_ml_per_cm: "366"   # old behaviour (cm of both chambers equal)
-  upper_hidden_ml: "0"     # old behaviour (layer under the probe ignored)
-  max_flow_lpm: "4.0"
-  high_flow_s: "5"
-  # One fill per cycle: re-arm when the lower is this far above
-  # fill_below_cm, or when the upper is below upper_empty_cm.
-  rearm_margin_cm: "0.5"
-  upper_empty_cm: "1.5"    # an empty upper reads about 0.7 to 1.0
 
 # --- State ------------------------------------------------------------
 
@@ -136,15 +88,13 @@ globals:
     restore_value: no
     initial_value: "0"
 
-  # Stop 3, computed per fill in try_start_fill.
-  - id: fill_timeout_ms
+  - id: fill_timeout_ms           # stop 3, sized per fill
     type: uint32_t
     restore_value: no
     initial_value: "0"
 
-  # Freshness watchdogs. A probe that stops answering must not leave
-  # the logic acting on its last known value. A stale reading is worse
-  # than no reading, because it looks plausible.
+  # Last reading per probe: a stale reading looks plausible, so it
+  # must not be acted on.
   - id: upper_last_ms
     type: uint32_t
     restore_value: no
@@ -155,7 +105,7 @@ globals:
     restore_value: no
     initial_value: "0"
 
-  # Calibration run state. See "Calibration mode" in the header.
+  # Calibration run state (README: Calibration).
   - id: cal_active
     type: bool
     restore_value: no
@@ -194,11 +144,9 @@ binary_sensor:
     entity_id: input_boolean.waterfilter_fill_permitted
     internal: true
 
-  # Float switch. SOFTWARE view of a HARDWARE interlock.
-  # GPIO33 reads FLOAT_SENSE through the R8/R9 divider: about 3.3 V
-  # when the float is closed (dry), pulled low through R9 when it
-  # opens. NO internal pull-up: ~45 kΩ against the 20 kΩ leg would
-  # leave the pin near 1.0 V when tripped, not a valid low.
+  # Float switch: the firmware's view of a hardware cut-off (README).
+  # R8/R9 set the level; an internal pull-up would leave a trip near
+  # 1.0 V, not a valid low.
   - platform: gpio
     id: float_tripped
     name: "Upper float switch tripped"
@@ -217,8 +165,7 @@ binary_sensor:
             id: abort_fill
             reason: "float switch tripped"
 
-  # On from the press until the valve has finished closing. Weigh the
-  # bucket only after this goes off.
+  # On until the valve has finished closing: weigh the bucket after.
   - platform: template
     name: "Calibration active"
     id: cal_active_sensor
@@ -227,17 +174,9 @@ binary_sensor:
 # --- Sensors ----------------------------------------------------------
 
 sensor:
-  # reuse_previous_range: false is MANDATORY on every sensor here,
-  # including the diagnostics below if they are re-enabled. These probes
-  # reject multi-register reads with a clean Modbus exception, and
-  # modbus_controller merges adjacent registers by default. The option
-  # only stops a sensor joining the PREVIOUS one's range, so it has to
-  # be on each sensor, not just the first. (Replaces force_new_range,
-  # deprecated, removed in 2027.3.0.)
-  #
-  # The /10 divisor comes from register 3 (decimals = 1), confirmed on
-  # both units. If a probe is ever swapped, re-enable the diagnostic
-  # sensors below and confirm 17 and 1 before trusting the divisor.
+  # reuse_previous_range: false on EVERY probe sensor: the probes reject
+  # multi-register reads, and modbus_controller merges adjacent
+  # registers by default. /10: register 3 says 1 decimal (README).
   - platform: modbus_controller
     modbus_controller_id: probe_upper
     name: "Upper chamber level"
@@ -270,21 +209,10 @@ sensor:
       then:
         - lambda: id(lower_last_ms) = millis();
 
-  # YF-B1-S on J4, 5 V via SB2 (cap on 1 to 2). It has its own internal
-  # pull-up and drives the line; R6/R7 (10k/20k) on the board bring it
-  # to 3.3 V. R10 stays empty. No ESP32 pull-up here.
-  #
-  # J4 WIRING. The rev G silkscreen has SIG and GND swapped (found
-  # 28 Nov 2026: the screw printed "SIG" beeps to GND). Wire by this:
-  #   screw printed VCC -> sensor red
-  #   screw printed SIG -> sensor black (really GND)
-  #   screw printed GND -> sensor yellow (really the signal)
-  # Wired by the print, the sensor has no ground, its signal is shorted
-  # to GND and it counts 0 pulses with water flowing.
-  #
-  # update_interval 1s (was 2s): the total only moves on each update, so
-  # this sets the timing resolution of the calibration window. 1 s on a
-  # 60 s window is under 2 %.
+  # YF-B1-S flow sensor on J4 (the J4 silkscreen is wrong, wire by the
+  # README). R6/R7 bring its 5 V signal to 3.3 V; no ESP32 pull-up.
+  # 1 s updates: the total only moves per update, which sets the timing
+  # resolution of a calibration window.
   - platform: pulse_counter
     pin:
       number: GPIO27
@@ -303,8 +231,10 @@ sensor:
       unit_of_measurement: "pulses"
       accuracy_decimals: 0
 
-  # How much may be added right now. Negative or small means no fill.
-  # This is the invariant from the header, expressed once.
+  # How much may be added now, in cm of UPPER level (README: the
+  # invariant): the lower's free room minus what the upper already
+  # holds, in mL because a cm holds less in the upper; never more than
+  # the room left in the upper.
   - platform: template
     name: "Allowed addition"
     id: allowed_cm
@@ -315,16 +245,11 @@ sensor:
       if (isnan(id(upper_level).state) || isnan(id(lower_level).state)) {
         return 0.0;
       }
-      // In mL, because 1 cm holds less in the upper (elements) than
-      // in the lower. The result is cm of UPPER level.
       float upper_now = id(upper_level).state < 0 ? 0.0f
                                                   : id(upper_level).state;
       float lower_free_ml = (${lower_full_cm} - id(lower_level).state
                              - ${safety_margin_cm}) * ${ml_per_cm};
-      // upper_hidden_ml: the water under the upper probe's diaphragm.
-      // The probe cannot see it, but it drains into the lower too.
-      float allowed_ml = lower_free_ml - upper_now * ${upper_ml_per_cm}
-                         - ${upper_hidden_ml};
+      float allowed_ml = lower_free_ml - upper_now * ${upper_ml_per_cm};
       float allowed = allowed_ml / ${upper_ml_per_cm};
       float upper_room = ${upper_full_cm} - id(upper_level).state
                          - ${upper_margin_cm};
@@ -384,46 +309,6 @@ sensor:
       if (isnan(k) || isnan(ppm) || k <= 0) return NAN;
       return ppm / k;
 
-  # --- Diagnostics, off by default ----------------------------------
-  # Unit code and decimal count for each probe. Both confirmed as 17
-  # (cm) and 1. Kept here so a probe swap is a two-minute check.
-  #
-  # - platform: modbus_controller
-  #   modbus_controller_id: probe_upper
-  #   name: "Upper unit code"
-  #   register_type: holding
-  #   address: 0x0002
-  #   value_type: S_WORD
-  #   reuse_previous_range: false
-  #   entity_category: diagnostic
-  #
-  # - platform: modbus_controller
-  #   modbus_controller_id: probe_upper
-  #   name: "Upper decimals"
-  #   register_type: holding
-  #   address: 0x0003
-  #   value_type: S_WORD
-  #   reuse_previous_range: false
-  #   entity_category: diagnostic
-  #
-  # - platform: modbus_controller
-  #   modbus_controller_id: probe_lower
-  #   name: "Lower unit code"
-  #   register_type: holding
-  #   address: 0x0002
-  #   value_type: S_WORD
-  #   reuse_previous_range: false
-  #   entity_category: diagnostic
-  #
-  # - platform: modbus_controller
-  #   modbus_controller_id: probe_lower
-  #   name: "Lower decimals"
-  #   register_type: holding
-  #   address: 0x0003
-  #   value_type: S_WORD
-  #   reuse_previous_range: false
-  #   entity_category: diagnostic
-
 # --- Calibration inputs -----------------------------------------------
 
 number:
@@ -457,10 +342,8 @@ number:
 # --- Outputs ----------------------------------------------------------
 
 switch:
-  # K1, via R11 and Q1 (AO3400A, low side). Pin HIGH = coil on.
-  # OFF is the resting state: K1 on NC drives the valve's CLOSE wire.
-  # That safety property lives in the copper, not here. R4 holds the
-  # gate low while the ESP32 boots, so the relay stays off.
+  # K1: HIGH = open. At rest K1's NC contact drives the valve's CLOSE
+  # wire, in the copper. R4 keeps it off while the ESP32 boots.
   - platform: gpio
     id: valve_open_cmd
     name: "Valve open command"
@@ -468,9 +351,8 @@ switch:
       number: GPIO25
     restore_mode: ALWAYS_OFF
 
-  # K2, via R12 and Q2. In series with the open wire (K1 NO -> K2 COM
-  # -> K2 NO -> J9 OPEN). Off at rest, so a welded K1 contact cannot
-  # drive the valve open while idle. Opening needs both GPIOs high.
+  # K2: in series with the open wire, off at rest, so a welded K1
+  # contact cannot open the valve. Opening needs both K1 and K2.
   - platform: gpio
     id: valve_power
     name: "Valve open circuit enable"
@@ -483,9 +365,6 @@ switch:
     id: enable_filling
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
-    # Turn ON after one manual fill with the lower chamber partly full
-    # has stopped on "Allowed addition" (see the device file header).
-    # Flow calibrated 28 Nov and 12 Dec 2026; the solenoid stays.
 
 button:
   - platform: template
@@ -635,14 +514,9 @@ script:
           }
           id(fill_active) = false;
       - switch.turn_off: valve_open_cmd
-      # Hold K2 on through the valve's FULL closing travel, then drop
-      # it so an idle welded contact cannot drive the valve open. This
-      # delay MUST exceed the measured travel time (15 s on the label)
-      # or K2 breaks the circuit mid-travel and the valve freezes part
-      # way. Re-measure after the body swap.
-      #
-      # valve_power staying on also tells the leak check below that the
-      # valve is still travelling closed and water may still flow.
+      # Keep K2 on through the full closing travel (dropping it early
+      # freezes the valve part way), then off. While on, the leak check
+      # knows water may still flow.
       - delay: ${valve_travel_hold}
       - switch.turn_off: valve_power
 
@@ -664,7 +538,7 @@ script:
           id: stop_fill
           reason: !lambda return reason;
 
-  # Calibration run. See "Calibration mode" in the header.
+  # Calibration run (README: Calibration).
   - id: cal_run
     mode: single
     then:
@@ -766,23 +640,13 @@ interval:
             id(abort_fill)->execute("lower probe stale");
             return;
           }
-          // Physics check. If the upper probe reads far below where the
-          // fill started, something is wrong with a probe or the plumbing.
-          if (id(upper_level).state < (id(fill_target_upper_cm)
-                                       - ${upper_full_cm})) {
-            id(abort_fill)->execute("upper level implausible");
-            return;
-          }
-          // No water arriving when it should be. The grace period MUST
-          // exceed the valve's travel time or this fires before the
-          // valve has finished opening.
+          // No water arriving. The grace must exceed the valve travel.
           if (elapsed > ${no_flow_grace_ms}
               && id(flow_rate).state < 0.1) {
             id(abort_fill)->execute("no flow with valve open");
             return;
           }
-          // Restrictor drifted open. Counted per 1 s tick and reset by
-          // any normal reading, so it needs high_flow_s seconds in a row.
+          // Restrictor drifted open: high_flow_s readings in a row.
           if (id(flow_rate).state > ${max_flow_lpm}) {
             id(high_flow_count) += 1;
           } else {
@@ -792,8 +656,7 @@ interval:
             id(abort_fill)->execute("flow too high, check the restrictor");
             return;
           }
-          // Stop 3. Reaching it means the level and volume stops both
-          // failed to fire, so it latches.
+          // Stop 3: stops 1 and 2 both failed, so it latches.
           if (elapsed > id(fill_timeout_ms)) {
             id(abort_fill)->execute("fill timeout");
             return;
@@ -812,8 +675,8 @@ interval:
             return;
           }
 
-  # Automatic trigger. Deliberately slow: nothing here is urgent, and a
-  # 30 s poll means a transient sensor glitch cannot start a fill.
+  # Automatic trigger, deliberately slow: a sensor glitch cannot start
+  # a fill.
   - interval: 30s
     then:
       # New cycle once the last fill's water is down in the lower, or
@@ -831,16 +694,10 @@ interval:
           id: try_start_fill
           manual: false
 
-  # Leak check. Water moving with the valves closed means a valve is
-  # passing, jammed, or a relay contact has welded. Latch it and shout.
-  #
-  # Skipped while valve_power is still on: that is the valve_travel_hold
-  # window after a stop, when the valve is still travelling closed and
-  # water legitimately keeps flowing. A calibration run keeps
-  # valve_power on throughout, so it is skipped then too.
-  #
-  # The flow sensor sits upstream of the valves and never drains, so a
-  # reading here after the hold is real flow through closed valves.
+  # Leak check: flow with the valves closed means a valve is passing or
+  # a relay has welded. The flow sensor is upstream and always full, so
+  # any reading is real. Skipped while valve_power is on (valve still
+  # closing, or a calibration run).
   - interval: 10s
     then:
       - if:
