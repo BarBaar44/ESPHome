@@ -82,6 +82,7 @@ modbus_controller:
 substitutions:
   upper_margin_cm: "0.5"
   upper_ml_per_cm: "366"   # old behaviour (cm of both chambers equal)
+  upper_hidden_ml: "0"     # old behaviour (layer under the probe ignored)
   max_flow_lpm: "4.0"
   high_flow_s: "5"
 
@@ -302,7 +303,10 @@ sensor:
                                                   : id(upper_level).state;
       float lower_free_ml = (${lower_full_cm} - id(lower_level).state
                              - ${safety_margin_cm}) * ${ml_per_cm};
-      float allowed_ml = lower_free_ml - upper_now * ${upper_ml_per_cm};
+      // upper_hidden_ml: the water under the upper probe's diaphragm.
+      // The probe cannot see it, but it drains into the lower too.
+      float allowed_ml = lower_free_ml - upper_now * ${upper_ml_per_cm}
+                         - ${upper_hidden_ml};
       float allowed = allowed_ml / ${upper_ml_per_cm};
       float upper_room = ${upper_full_cm} - id(upper_level).state
                          - ${upper_margin_cm};
