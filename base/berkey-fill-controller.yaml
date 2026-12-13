@@ -204,8 +204,8 @@ substitutions:
   # --- Levels, measured 23 Nov 2026 ---------------------------------
   lower_full_cm: "18.5"         # overflow at 19.0 (23 Nov 2026). 18.5
                                 # chosen 12 Dec 2026. With safety_margin
-                                # the lower ends near 16.5 after a full
-                                # fill, about 18.0 at worst
+                                # 1.0 the lower ends near 17.5 after a
+                                # full fill
   upper_full_cm: "17.5"         # float trips at 18.2 (measured 12 Dec
                                 # 2026; 17.6 on 23 Nov). Normal stop
                                 # near 17.0 (17.5 minus upper_margin_cm)
@@ -213,12 +213,13 @@ substitutions:
                                 # Empty reads -0.4
 
   # --- Safety ---------------------------------------------------------
-  # LOWER chamber margin (12 Dec 2026: 3.5 -> 2.0, now that the sum is
-  # in mL). It covers the fill overshoot, which all ends up below: a
-  # normal stop about 250 mL (0.7 cm here), a stuck open solenoid with
-  # the ball valve alone about 550 mL (1.5 cm), plus about 7 % flow
-  # count error at low pressure. The lower has no hardware cutout.
-  safety_margin_cm: "2.0"
+  # LOWER chamber margin. 3.5 -> 2.0 (12 Dec 2026), -> 1.0 (13 Dec 2026,
+  # chosen: the lower stayed about 3 cm underfilled). A planned fill
+  # ends the lower near 17.5. Overshoot all ends up below: a normal stop
+  # about 250 mL (0.7 cm), a stuck open solenoid with the ball valve
+  # alone about 550 mL (1.5 cm, which would reach the 19.0 overflow).
+  # The lower has no hardware cutout.
+  safety_margin_cm: "1.0"
   # Upper chamber margin (12 Dec 2026). The float stands behind it.
   # At 2.1 L/min (35 mL/s) and about 290 mL per cm in the upper
   # (measured 12 Dec, elements included): solenoid closing plus up to
