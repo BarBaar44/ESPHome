@@ -45,7 +45,7 @@ The sum is done in millilitres because a centimetre holds less in the upper: the
 
 ## Stops
 
-Three independent normal stops. Whichever fires first closes the valve:
+Three normal stops. Whichever fires first closes the valve. They are not fully independent: all three are sized from the upper reading at the start, so a probe that reads too low over-sizes all of them (see *upper not rising* below, and the float):
 
 1. The upper level reaches the target (needs the upper probe).
 2. The flow meter counts the target volume (needs the flow sensor).
@@ -60,6 +60,7 @@ Three independent normal stops. Whichever fires first closes the valve:
 - stale probe;
 - no flow with the valve open (after `no_flow_grace_ms`);
 - flow above `max_flow_lpm` for `high_flow_s` readings in a row (the restrictor has drifted open);
+- upper not rising: once more than `rise_slack_ml` has flowed, the upper must have risen at least `rise_min_fraction` of what the counted water beyond that should give. This catches an upper probe that keeps answering but reads too low;
 - timeout;
 - float switch;
 - *Stop fill*.

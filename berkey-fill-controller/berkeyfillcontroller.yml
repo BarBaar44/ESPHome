@@ -83,6 +83,11 @@ globals:
     restore_value: no
     initial_value: "0"
 
+  - id: fill_start_upper_cm       # for the "upper not rising" abort
+    type: float
+    restore_value: no
+    initial_value: "0"
+
   - id: fill_allowed_ml
     type: float
     restore_value: no
@@ -472,6 +477,7 @@ script:
           }
 
           id(fill_target_upper_cm) = id(upper_level).state + allowed;
+          id(fill_start_upper_cm) = id(upper_level).state;
           id(fill_allowed_ml) = allowed * ${upper_ml_per_cm};
 
           // Stop 3: expected duration for THIS fill, plus slack and
@@ -655,6 +661,27 @@ interval:
           if (id(high_flow_count) >= ${high_flow_s}) {
             id(abort_fill)->execute("flow too high, check the restrictor");
             return;
+          }
+          // Upper not rising. Stops 1 to 3 are all sized from the upper
+          // reading, so a probe that answers but reads too low lets too
+          // much through. Past rise_slack_ml (the layer under the probe
+          // plus reading lag), the upper must have risen at least
+          // rise_min_fraction of what the water counted so far should
+          // give.
+          if (!isnan(id(flow_total).state)) {
+            float flowed = (id(flow_total).state - id(fill_start_pulses))
+                           / ${pulses_per_litre} * 1000.0f;
+            if (flowed > ${rise_slack_ml}) {
+              float need = (flowed - ${rise_slack_ml}) / ${upper_ml_per_cm}
+                           * ${rise_min_fraction};
+              float rose = id(upper_level).state - id(fill_start_upper_cm);
+              if (rose < need) {
+                ESP_LOGE("fill", "%.0f mL in, upper rose %.1f cm, needed %.1f",
+                         flowed, rose, need);
+                id(abort_fill)->execute("upper not rising");
+                return;
+              }
+            }
           }
           // Stop 3: stops 1 and 2 both failed, so it latches.
           if (elapsed > id(fill_timeout_ms)) {

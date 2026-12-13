@@ -48,6 +48,10 @@ substitutions:
   timeout_factor: "1.5"         # slack on the expected fill time (the
                                 # supply also feeds other taps)
   valve_travel_s: "20"          # added to the fill timeout
+  rise_slack_ml: "1000"         # upper-not-rising abort: mL before the
+                                # check starts (layer under the probe, lag)
+  rise_min_fraction: "0.5"      # ...then the upper must rise at least this
+                                # share of the counted water
   max_fill_seconds: "300"       # hard ceiling on any fill
   max_flow_lpm: "4.0"           # abort: restrictor drifted open...
   high_flow_s: "5"              # ...for this many readings in a row
