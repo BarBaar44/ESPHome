@@ -192,14 +192,14 @@ substitutions:
 
   # --- Chamber geometry, measured -----------------------------------
   ml_per_cm: "366"              # LOWER chamber: 21.6 cm diameter, empty
-  upper_ml_per_cm: "305"        # UPPER chamber with 2 elements. Measured
-                                # 13 Dec 2026 over a night's drain: 303
-                                # (12 Dec estimate 290 was too low, the
-                                # unsafe direction). A third element
-                                # lowers it a little
-  upper_hidden_ml: "450"        # water under the upper probe, invisible
-                                # to it but it drains down too. Estimate:
-                                # 1.5 cm x 305, on the high side
+  upper_ml_per_cm: "290"        # UPPER chamber with 2 elements. 13 Dec
+                                # 2026 overnight drain suggested about
+                                # 303; kept at 290 by choice, since the
+                                # lower still had about 7 cm of room
+                                # (seen by eye) after the 12 Dec fill and
+                                # stays underfilled by about 3 cm
+  upper_hidden_ml: "0"          # water under the upper probe, invisible
+                                # to it. Not counted, by choice (13 Dec)
 
   # --- Levels, measured 23 Nov 2026 ---------------------------------
   lower_full_cm: "18.5"         # overflow at 19.0 (23 Nov 2026). 18.5
