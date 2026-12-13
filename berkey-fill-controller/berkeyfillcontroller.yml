@@ -179,11 +179,16 @@ globals:
 # --- Inputs from Home Assistant ---------------------------------------
 
 binary_sensor:
-  # HA's veto ("somebody home"). Filling does not depend on HA: this is
-  # only read while the API is connected (try_start_fill, the 1 s
-  # interval, Fill status). While connected, anything other than an
-  # explicit true (off, unknown, unavailable) is a veto. Without a
-  # connection the controller fills on its own safety stops.
+  # HA's permission ("somebody home").
+  # Start: needs an API connection AND an explicit true. No connection
+  #   means no new fill.
+  # Mid fill: a running fill only stops on a veto while connected
+  #   (normal stop, no latch). Losing the connection does not stop it;
+  #   the controller finishes on its own safety stops.
+  # Caveats: api_is_connected() is true for ANY API client (the
+  # dashboard log viewer too), and this sensor keeps the last value HA
+  # sent; an "unknown"/"unavailable" from HA may not clear it. So the
+  # value can be stale while a non-HA client is connected.
   - platform: homeassistant
     id: fill_permitted
     entity_id: input_boolean.waterfilter_fill_permitted
@@ -524,8 +529,8 @@ text_sensor:
       if (id(cal_active)) return {"calibrating"};
       if (id(fill_active)) return {"filling"};
       if (!id(enable_filling).state) return {"disabled"};
-      if (api_is_connected() && !id(fill_permitted).state)
-        return {"waiting - nobody home"};
+      if (!api_is_connected()) return {"waiting - no HA connection"};
+      if (!id(fill_permitted).state) return {"waiting - nobody home"};
       if (id(filled_this_cycle)) return {"idle - filled this cycle"};
       return {"idle"};
 
@@ -549,8 +554,12 @@ script:
           }
           if (!id(enable_filling).state) return;
 
-          // HA may veto, but only while connected (see fill_permitted).
-          if (api_is_connected() && !id(fill_permitted).state) {
+          // A start needs HA: connected AND permitted (see fill_permitted).
+          if (!api_is_connected()) {
+            if (manual) ESP_LOGW("fill", "Refusing: no API connection");
+            return;
+          }
+          if (!id(fill_permitted).state) {
             if (manual) ESP_LOGW("fill", "Refusing: HA says nobody home");
             return;
           }
@@ -740,7 +749,7 @@ interval:
           uint32_t elapsed = millis() - id(fill_start_ms);
 
           // HA veto mid-fill: a normal stop, not a fault, so no latch.
-          // A lost API connection does not stop the fill.
+          // A lost API connection does not stop a running fill.
           if (api_is_connected() && !id(fill_permitted).state) {
             id(stop_fill)->execute("HA says nobody home");
             return;
