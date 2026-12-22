@@ -3,7 +3,7 @@
 #   schedule: 0 10 */7 * *
 #   schedule_enabled: true
 #   schedule_tz: Europe/Amsterdam
-#   schedule_last_run: '2026-12-15T09:00:02.668537+00:00'
+#   schedule_last_run: '2026-12-22T09:00:02.882431+00:00'
 
 #Name of device
 substitutions:
