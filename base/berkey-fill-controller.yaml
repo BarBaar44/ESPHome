@@ -28,7 +28,7 @@ substitutions:
   upper_full_cm: "17.5"         # float trips at 18.2
 
   # --- When to fill -----------------------------------------------------
-  fill_below_cm: "3.0"          # automatic fill when the lower is under
+  fill_below_cm: "5.0"          # automatic fill when the lower is under
                                 # this (empty reads -0.4)...
   rearm_margin_cm: "0.5"        # ...once per cycle: a new cycle starts
                                 # when the lower is above fill_below + this
