@@ -1,3 +1,10 @@
+# Read by the Fleet for ESPHome add-on. Do not remove.
+# esphome-fleet:
+#   schedule: 0 10 */7 * *
+#   schedule_enabled: true
+#   schedule_tz: Europe/Amsterdam
+#   schedule_last_run: '2026-12-22T09:00:00.320159+00:00'
+
 substitutions:
   device_name: bathradiator
   device_description: "Bath Radiator"
@@ -9,7 +16,7 @@ substitutions:
   # BENCH ONLY: cell empty, battery reading meaningless.
   # Without this a low reading sends the board into a 6 h sleep.
   # REMOVE once the cell is charged and fitted.
-  low_batt_v: "0"
+  #low_batt_v: "0"
 
 esphome:
   name: bath-radiator
@@ -29,7 +36,7 @@ esp32:
 
 # Enable logging
 logger:
-  level: DEBUG
+  level: INFO
 
 packages:
   Generic_config:
