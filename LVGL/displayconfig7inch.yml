@@ -16,7 +16,11 @@ light:
     # update_screen_state (motion / ceiling light / night-mode rules).
     # Previously this was ALWAYS_OFF, which left the panel dark after a
     # reboot until motion or the ceiling light happened to trigger it.
-    restore_mode: ALWAYS_ON
+    #
+    # initial_state replaces restore_mode: ALWAYS_ON, deprecated since
+    # ESPHome 2026.10. Don't add restore_state: nothing should be restored.
+    initial_state:
+      state: ON
 
 # NOTE: the red power LED on this panel is NOT software-controllable. A
 # temporary gpio switch on GPIO38 (the candidate pin from the Elecrow

@@ -19,7 +19,7 @@
 # Drie taken bij het opstarten:
 #
 # 1. Scherm aan en de normale inactiviteitscyclus starten. De backlight
-#    zelf komt op via restore_mode: ALWAYS_ON (zie LVGL/displayconfig.yml),
+#    zelf komt op via initial_state (zie LVGL/displayconfig7inch.yml),
 #    maar dat alleen zou hem eeuwig aan laten: update_screen_state draait
 #    uitsluitend vanuit een trigger (plafondlamp of het einde van
 #    wake_screen).
@@ -66,18 +66,6 @@ esphome:
 # GLOBALS
 # =========================
 globals:
-  # Voorkomt de feedback-loop uit esphome/esphome#17161:
-  # lvgl.widget.update op een widget vuurt ook zijn on_value af, ook als
-  # de wijziging puur programmatisch is.
-  #
-  # Alleen de lichtschakelaars hebben dit nodig: de gordijn- en
-  # ventilatorknoppen zijn buttons met on_click, en die vuren niet af bij
-  # een programmatische update.
-  - id: mirroring_light_switches
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-
   # Of de backlight UIT was op het moment dat de huidige aanraking
   # binnenkwam, bemonsterd door wake_screen VOORDAT die de backlight
   # aanzet. Een wek-aanraking brengt de UI terug naar de hoofdpagina; een
@@ -517,9 +505,8 @@ script:
                   snprintf(buf, sizeof(buf), "%.1f °C", id(ha_climate_setpoint).state);
                   return buf;
 
-      # Lichtschakelaars. Onder de guard, want lvgl.widget.update vuurt
-      # hun on_value af (esphome/esphome#17161).
-      - lambda: 'id(mirroring_light_switches) = true;'
+      # Lichtschakelaars. Geen guard nodig: ze gebruiken on_change, en dat
+      # vuurt niet af bij lvgl.widget.update.
       - if:
           condition:
             lambda: 'return id(ceiling_light_on).has_state();'
@@ -538,7 +525,6 @@ script:
                 state:
                   checked: !lambda 'return id(ha_licht_bed).state;'
                 shadow_width: !lambda 'return id(ha_licht_bed).state ? 15 : 0;'
-      - lambda: 'id(mirroring_light_switches) = false;'
 
   # Kleurt de gordijn-sluittijdknoppen. Donkerblauw = de tijd die in Home
   # Assistant geselecteerd staat, standaardblauw = de rest.
@@ -944,7 +930,6 @@ binary_sensor:
     entity_id: switch.shelly1_tim_shelly1_shelly1_tim
     on_state:
       then:
-        - lambda: 'id(mirroring_light_switches) = true;'
         - lvgl.widget.update:
             id: switch_licht_kamer
             state:
@@ -954,7 +939,6 @@ binary_sensor:
             id: lbl_bulb_kamer
             text: !lambda 'return std::string(x ? "\U000F0335" : "\U000F0336");'
             text_color: !lambda 'return lv_color_hex(x ? 0xFDB813 : 0xBBBBBB);'
-        - lambda: 'id(mirroring_light_switches) = false;'
         - script.execute: update_screen_state
 
   # Bedlamp (Sonoff).
@@ -963,7 +947,6 @@ binary_sensor:
     entity_id: switch.sonoff_tim_sonoff_tim
     on_state:
       then:
-        - lambda: 'id(mirroring_light_switches) = true;'
         - lvgl.widget.update:
             id: switch_licht_bed
             state:
@@ -973,7 +956,6 @@ binary_sensor:
             id: lbl_bulb_bed
             text: !lambda 'return std::string(x ? "\U000F0335" : "\U000F0336");'
             text_color: !lambda 'return lv_color_hex(x ? 0xFDB813 : 0xBBBBBB);'
-        - lambda: 'id(mirroring_light_switches) = false;'
 
   # Ventilator aan/uit.
   - platform: homeassistant

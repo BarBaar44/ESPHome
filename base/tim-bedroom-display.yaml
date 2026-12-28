@@ -36,6 +36,9 @@ esp32:
 psram:
   mode: octal
   speed: 80MHz
+  # PSRAM is vereist: ESPHome mag hem dan ook voor de NVS-cache gebruiken,
+  # wat ongeveer 10 KB intern RAM vrijmaakt. Zonder PSRAM start hij niet.
+  ignore_not_found: false
 
 logger:
 
