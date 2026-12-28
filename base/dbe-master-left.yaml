@@ -8,8 +8,8 @@
 substitutions:
   device_name: dbemasleft
   device_description: "DBE Master Left"
-  dallas_1_ID: "0x5400000094412128"
-  dallas_2_ID: "0x70000000943c0f28"
+  dallas_1_ID: "0x1b00000069e9d528"  # sensors moved from the old DBE Front board
+  dallas_2_ID: "0xb900000093b9f028"
   WIFI_passwd: !secret wifi_password
   fallback_passwd: !secret wifi_bck
   friendly_name: "DBE Master Left"
