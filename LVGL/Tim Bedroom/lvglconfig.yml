@@ -408,16 +408,23 @@ lvgl:
                     #
                     # Titels mogen over twee regels lopen (WRAP), anders
                     # blijft er in deze smalle kolom (~190px) weinig van
-                    # over. Past niet alles, dan valt de onderkant weg: dit
-                    # vak scrollt niet en knipt af op zijn eigen rand.
+                    # over. Past niet alles, dan is dit vak verticaal te
+                    # scrollen; de scrollbalk verschijnt alleen dan.
+                    #
+                    # Lege slots zijn verborgen (hidden), anders tellen ze
+                    # mee in de hoogte en scroll je naar lege ruimte.
+                    # return_to_main_page zet de lijst na 30s zonder
+                    # aanraking weer bovenaan.
                     # =========================
                     - obj:
                         id: agenda_obj
                         bg_color: 0xFFFFFF
                         radius: 6
                         pad_all: 8
-                        scrollable: false
-                        scrollbar_mode: "off"
+                        scrollable: true
+                        scroll_dir: VER
+                        scroll_elastic: false
+                        scrollbar_mode: "auto"
 
                         grid_cell_row_pos: 1
                         grid_cell_column_pos: 0
@@ -487,6 +494,7 @@ lvgl:
                           # ---- afspraak 2 ----
                           - obj:
                               id: ag_slot_2
+                              hidden: true
                               width: 100%
                               height: SIZE_CONTENT
                               bg_opa: TRANSP
@@ -539,6 +547,7 @@ lvgl:
                           # ---- afspraak 3 ----
                           - obj:
                               id: ag_slot_3
+                              hidden: true
                               width: 100%
                               height: SIZE_CONTENT
                               bg_opa: TRANSP
@@ -591,6 +600,7 @@ lvgl:
                           # ---- afspraak 4 ----
                           - obj:
                               id: ag_slot_4
+                              hidden: true
                               width: 100%
                               height: SIZE_CONTENT
                               bg_opa: TRANSP
@@ -643,6 +653,7 @@ lvgl:
                           # ---- afspraak 5 ----
                           - obj:
                               id: ag_slot_5
+                              hidden: true
                               width: 100%
                               height: SIZE_CONTENT
                               bg_opa: TRANSP
@@ -695,6 +706,7 @@ lvgl:
                           # ---- afspraak 6 ----
                           - obj:
                               id: ag_slot_6
+                              hidden: true
                               width: 100%
                               height: SIZE_CONTENT
                               bg_opa: TRANSP

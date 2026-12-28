@@ -234,11 +234,13 @@ script:
       - script.execute: update_screen_state
 
   # Automatische terugkeer: 30s na de laatste aanraking terug van de
-  # instellingenpagina naar de hoofdpagina.
+  # instellingenpagina naar de hoofdpagina. Zet ook de agenda weer
+  # bovenaan, zodat de eerstvolgende afspraak altijd in beeld staat.
   - id: return_to_main_page
     mode: restart
     then:
       - delay: 30s
+      - script.execute: agenda_to_top
       # is_showing() is de eigen accessor van LvPageType. lv_scr_act()
       # vergelijken met id(main_page) compileert NIET.
       - if:
@@ -246,6 +248,17 @@ script:
             lambda: 'return !id(main_page)->is_showing();'
           then:
             - script.execute: return_to_main_page_now
+
+  # Agenda terug naar boven. Ook na elke wijziging van een item: wordt de
+  # lijst korter terwijl hij omlaag gescrold staat, dan schuift LVGL hem
+  # niet zelf terug en blijven de overgebleven afspraken buiten beeld.
+  # De invalidate tekent het hele vak opnieuw; anders verschijnt de
+  # scrollbalk maar half zodra de lijst niet meer past.
+  - id: agenda_to_top
+    then:
+      - lambda: |-
+          lv_obj_scroll_to_y(id(agenda_obj), 0, LV_ANIM_OFF);
+          lv_obj_invalidate(id(agenda_obj));
 
   - id: return_to_main_page_now
     then:
@@ -713,7 +726,7 @@ text_sensor:
   # Agenda: zes slots uit de attributen item_1..item_6 van de HA
   # template sensor sensor.agenda_tim. Elk item is "dag|titel|tijd"; dag
   # is leeg als de afspraak op dezelfde dag valt als de vorige. Een leeg
-  # item maakt de slot leeg.
+  # item verbergt de slot.
   - platform: homeassistant
     id: ha_agenda_1
     entity_id: sensor.agenda_tim
@@ -743,6 +756,7 @@ text_sensor:
           id: ag_slot_1
           border_width: !lambda |-
             return 0;
+      - script.execute: agenda_to_top
 
   - platform: homeassistant
     id: ha_agenda_2
@@ -771,9 +785,11 @@ text_sensor:
       # Scheidingslijn boven een nieuwe dag (niet bij de eerste slot).
       - lvgl.widget.update:
           id: ag_slot_2
+          hidden: !lambda 'return x.empty();'
           border_width: !lambda |-
             size_t a = x.find('|');
             return (a != std::string::npos && a > 0) ? 1 : 0;
+      - script.execute: agenda_to_top
 
   - platform: homeassistant
     id: ha_agenda_3
@@ -802,9 +818,11 @@ text_sensor:
       # Scheidingslijn boven een nieuwe dag (niet bij de eerste slot).
       - lvgl.widget.update:
           id: ag_slot_3
+          hidden: !lambda 'return x.empty();'
           border_width: !lambda |-
             size_t a = x.find('|');
             return (a != std::string::npos && a > 0) ? 1 : 0;
+      - script.execute: agenda_to_top
 
   - platform: homeassistant
     id: ha_agenda_4
@@ -833,9 +851,11 @@ text_sensor:
       # Scheidingslijn boven een nieuwe dag (niet bij de eerste slot).
       - lvgl.widget.update:
           id: ag_slot_4
+          hidden: !lambda 'return x.empty();'
           border_width: !lambda |-
             size_t a = x.find('|');
             return (a != std::string::npos && a > 0) ? 1 : 0;
+      - script.execute: agenda_to_top
 
   - platform: homeassistant
     id: ha_agenda_5
@@ -864,9 +884,11 @@ text_sensor:
       # Scheidingslijn boven een nieuwe dag (niet bij de eerste slot).
       - lvgl.widget.update:
           id: ag_slot_5
+          hidden: !lambda 'return x.empty();'
           border_width: !lambda |-
             size_t a = x.find('|');
             return (a != std::string::npos && a > 0) ? 1 : 0;
+      - script.execute: agenda_to_top
 
   - platform: homeassistant
     id: ha_agenda_6
@@ -895,9 +917,11 @@ text_sensor:
       # Scheidingslijn boven een nieuwe dag (niet bij de eerste slot).
       - lvgl.widget.update:
           id: ag_slot_6
+          hidden: !lambda 'return x.empty();'
           border_width: !lambda |-
             size_t a = x.find('|');
             return (a != std::string::npos && a > 0) ? 1 : 0;
+      - script.execute: agenda_to_top
 
 # =========================
 # BINARY SENSORS
