@@ -131,6 +131,24 @@ globals:
     restore_value: no
     initial_value: "0"
 
+  # Filter counter. Litres, not pulses, so changing K leaves the past
+  # alone. Saved to flash under a key made from the id: renaming one of
+  # these loses its value.
+  - id: water_total_l             # all water filtered, never reset
+    type: double
+    restore_value: yes
+    initial_value: "0"
+
+  - id: filter_start_l            # water_total_l at the filter change
+    type: double
+    restore_value: yes
+    initial_value: "0"
+
+  - id: counted_pulses            # flow_total already added (both start
+    type: float                   # at 0 on boot)
+    restore_value: no
+    initial_value: "0"
+
 # --- Inputs from Home Assistant ---------------------------------------
 
 binary_sensor:
@@ -235,6 +253,16 @@ sensor:
       id: flow_total
       unit_of_measurement: "pulses"
       accuracy_decimals: 0
+      # Everything past the sensor lands in the filter, leaks through a
+      # closed valve included. Except a calibration run: that is a bucket.
+      on_value:
+        then:
+          - lambda: |-
+              float added = x - id(counted_pulses);
+              id(counted_pulses) = x;
+              if (added > 0 && !id(cal_active)) {
+                id(water_total_l) += added / ${pulses_per_litre};
+              }
 
   # How much may be added now, in cm of UPPER level (README: the
   # invariant): the lower's free room minus what the upper already
@@ -272,6 +300,27 @@ sensor:
       if (isnan(id(flow_total).state)) return 0.0;
       return (id(flow_total).state - id(fill_start_pulses))
              / ${pulses_per_litre};
+
+  # --- Filter counter -----------------------------------------------
+  - platform: template
+    name: "Water filtered total"
+    id: water_total
+    unit_of_measurement: "L"
+    device_class: water
+    state_class: total_increasing
+    accuracy_decimals: 1
+    update_interval: 10s
+    lambda: return id(water_total_l);
+
+  - platform: template
+    name: "Water since filter change"
+    id: water_since_change
+    unit_of_measurement: "L"
+    device_class: water
+    state_class: total_increasing
+    accuracy_decimals: 1
+    update_interval: 10s
+    lambda: return id(water_total_l) - id(filter_start_l);
 
   # --- Calibration results ------------------------------------------
   # Published by cal_run at the end of a run. NaN until the first run.
@@ -395,6 +444,18 @@ button:
         - lambda: |-
             id(abort_latched) = false;
             ESP_LOGI("fill", "Abort latch cleared by hand");
+
+  # Press after fitting new filters. The total keeps counting.
+  - platform: template
+    name: "Filters replaced"
+    entity_category: config
+    on_press:
+      then:
+        - lambda: |-
+            ESP_LOGI("filter", "Filters replaced after %.1f L",
+                     id(water_total_l) - id(filter_start_l));
+            id(filter_start_l) = id(water_total_l);
+        - component.update: water_since_change
 
   - platform: template
     name: "Calibration run"
