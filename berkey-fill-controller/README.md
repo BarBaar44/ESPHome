@@ -104,6 +104,13 @@ Put the outlet pipe in a bucket on a tared kitchen scale with 1 g resolution. Th
 
 Procedure: one run fully open, then close the restrictor until the steady flow is about 2.0 L/min, then three runs of 60–90 s. Average K, enter both values, reflash.
 
+## Filter counter
+
+- *Water filtered total*: all water since the counter was added. Never reset.
+- *Water since filter change*: goes to 0 when you press *Filters replaced*.
+
+Both count everything that passes the flow sensor, except calibration runs (that water goes in the bucket). They are stored in litres in the ESP32's flash, so they survive reboots and OTA updates, and a new `pulses_per_litre` only affects water from then on. A power cut during a fill can lose up to about a minute of counting. A full flash erase over USB resets both.
+
 ## Wiring notes
 
 - **J4 silkscreen is wrong on rev G** (SIG and GND swapped). Wire it like this:
