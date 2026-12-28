@@ -5,7 +5,7 @@
 # =========================
 # BOOT-TIME UI SYNC
 # =========================
-# Three jobs on boot:
+# Three jobs. 1 and 2 run from on_boot, 3 from the API trigger below:
 #
 # 1. Turn the screen on and start the normal inactivity cycle. The
 #    backlight itself comes up via restore_mode: ALWAYS_ON (see
@@ -30,9 +30,9 @@
 #    (see evaluate_helper_health), then re-apply their values to the
 #    widgets (see sync_settings_from_ha). Both run via
 #    check_ha_settings, the same script the "Check HA" button uses.
-#    Delayed well past the API handshake so the helpers have had a
-#    chance to report before we judge them missing; the 60s interval
-#    re-checks the health half from then on.
+#    Triggered by api: on_client_synced when Home Assistant connects, so
+#    it also runs after an HA restart or a lost connection. The 60s
+#    interval re-checks the health half from then on.
 #
 #    WHY THE RE-APPLY IS NEEDED (issue #45). LVGL widget state does not
 #    survive a reboot: after a restart or an OTA update the Default
@@ -89,26 +89,30 @@ esphome:
       - lvgl.dropdown.update:
           id: night_mode_end_dropdown
           selected_index: !lambda 'return id(night_mode_end_hour);'
-      # First health check + the boot re-sync described above. The extra
-      # delay is deliberate: at 2s the API may not have finished sending
-      # initial states, and flagging every helper as missing during a
-      # normal boot would train people to ignore the warning. It also
-      # gives the re-sync something to work with - sync_settings_from_ha
-      # is has_state()-gated, so running it too early would simply skip
-      # every widget.
-      - delay: 20s
-      - script.execute: check_ha_settings
+
+# Job 3: health check + settings re-sync on every HA connection.
+#
+# on_client_synced means HA has received the panel's states, NOT that the
+# panel has received HA's helper values. Those follow right after, hence
+# the short delay: too early and every helper looks missing and the
+# has_state()-gated re-sync skips every widget.
+#
+# The log viewer fires this trigger too, so only react to Home Assistant.
+api:
+  on_client_synced:
+    - if:
+        condition:
+          lambda: 'return client_info.starts_with("Home Assistant");'
+        then:
+          - script.execute: check_ha_settings_delayed
 
 # =========================
-# GUARD GLOBALS
+# GLOBALS
 # =========================
-# Prevents the feedback loop described in esphome/esphome#17161:
-# lvgl.widget.update / lvgl.dropdown.update on a widget also fires its
-# on_value handler even when the update is purely programmatic (e.g.
-# mirroring HA state). Without a guard, every HA-side state change
-# (including from other automations) gets echoed straight back to HA as
-# a fresh user action, causing the widget to "fight" with whatever just
-# changed it.
+# HA state is mirrored onto the widgets with lvgl.*.update. That fires
+# on_value, so widgets that send to HA must use on_change (user touch
+# only). With on_value every HA change would be echoed back to HA
+# (esphome/esphome#17161).
 globals:
   # Target temperatures the Eco / Warm buttons on the Climate card send
   # (climate.set_temperature, no presets). Same values as the room's
@@ -122,25 +126,6 @@ globals:
     type: float
     restore_value: no
     initial_value: '20.0'
-
-  - id: mirroring_light_switches
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-
-  # Same guard, used by the Cover panel's "Default" checkbox and the
-  # open/close time dropdowns.
-  - id: mirroring_cover_settings
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-
-  # Guard for the cover position dropdowns (pre-open / door-open) in the
-  # Settings panel, so HA-driven syncs don't echo back as user actions.
-  - id: mirroring_cover_positions
-    type: bool
-    restore_value: no
-    initial_value: 'false'
 
   # Tracks the cover position the user last requested via the slider
   # (in HA's 0=closed/100=open terms), and whether we're still waiting
@@ -490,8 +475,8 @@ script:
   # user now sees WHICH ones, instead of a button that appears to work
   # and changes nothing.
   #
-  # Also executed once from on_boot (see the BOOT-TIME UI SYNC block at
-  # the top of this file). LVGL widget state does not survive a reboot,
+  # Also executed shortly after every HA connection (see on_client_synced
+  # at the top of this file). LVGL widget state does not survive a reboot,
   # so without that call the settings widgets came up showing their YAML
   # defaults - most visibly the Default checkbox, which was always
   # unchecked after a restart or OTA regardless of the helper's real
@@ -501,6 +486,14 @@ script:
     then:
       - script.execute: evaluate_helper_health
       - script.execute: sync_settings_from_ha
+
+  # Run by on_client_synced. Gives HA 5s to send the helper values; a
+  # quick reconnect restarts the wait.
+  - id: check_ha_settings_delayed
+    mode: restart
+    then:
+      - delay: 5s
+      - script.execute: check_ha_settings
 
   # Re-apply Home Assistant's cached state to the settings widgets.
   #
@@ -530,9 +523,8 @@ script:
   # fixed - times first, then the Default override - so the result is
   # deterministic.
   #
-  # Every write is wrapped in the same mirroring_* guards the normal
-  # HA->widget handlers use, so re-applying HA state is not echoed back
-  # to HA as a fresh user action (esphome/esphome#17161).
+  # These writes are not echoed back to HA: the widgets send to HA from
+  # on_change, which only fires on user touch (esphome/esphome#17161).
   #
   # Each entity is has_state()-gated: a helper that has never reported
   # leaves its widget alone rather than stamping a default over a
@@ -549,7 +541,6 @@ script:
     mode: restart
     then:
       # ---- Cover open/close times + the Default flag ----
-      - lambda: 'id(mirroring_cover_settings) = true;'
 
       - if:
           condition:
@@ -621,10 +612,8 @@ script:
                       id: cover_evening_dropdown
                       selected_index: 6  # 22:00
 
-      - lambda: 'id(mirroring_cover_settings) = false;'
 
       # ---- Cover pre-open / door-open positions ----
-      - lambda: 'id(mirroring_cover_positions) = true;'
 
       - if:
           condition:
@@ -654,7 +643,6 @@ script:
                   }
                   return 4;  // Default 60%
 
-      - lambda: 'id(mirroring_cover_positions) = false;'
 
       # Also refresh the cover slider from HA's current position, and
       # clear any stale in-flight target. If a set_cover_position command
@@ -964,8 +952,8 @@ interval:
   #
   # Deliberately evaluate_helper_health and NOT check_ha_settings: this
   # must not write to the settings widgets. Re-applying HA state every
-  # 60s would fight the user mid-edit - the boot-time re-sync is a
-  # one-shot at a moment when nobody can be interacting yet.
+  # 60s would fight the user mid-edit - the re-sync only
+  # runs once per HA connection.
   - interval: 60s
     then:
       - script.execute: evaluate_helper_health
@@ -1082,9 +1070,6 @@ text_sensor:
     entity_id: input_select.master_bedroom_cover_open_time
     on_value:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # dropdown's on_value handler (see esphome/esphome#17161).
-        - lambda: 'id(mirroring_cover_settings) = true;'
         - lvgl.dropdown.update:
             id: cover_morning_dropdown
             selected_index: !lambda |-
@@ -1096,7 +1081,6 @@ text_sensor:
                 if (options[i] == x) return (int)i;
               }
               return 4;  // Default 8:00
-        - lambda: 'id(mirroring_cover_settings) = false;'
 
   # Cover Close Time helper sync
   - platform: homeassistant
@@ -1104,9 +1088,6 @@ text_sensor:
     entity_id: input_select.master_bedroom_cover_close_time
     on_value:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # dropdown's on_value handler (see esphome/esphome#17161).
-        - lambda: 'id(mirroring_cover_settings) = true;'
         - lvgl.dropdown.update:
             id: cover_evening_dropdown
             selected_index: !lambda |-
@@ -1118,7 +1099,6 @@ text_sensor:
                 if (options[i] == x) return (int)i;
               }
               return 4;  // Default 21:00
-        - lambda: 'id(mirroring_cover_settings) = false;'
 
   # Climate HVAC mode sync. Off / Eco / Warm highlight: see
   # update_mode_buttons.
@@ -1194,9 +1174,6 @@ binary_sensor:
     entity_id: light.sonoff_ifan_ifan03_masterbedroom_light
     on_state:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # switch's on_value handler (see esphome/esphome#17161).
-        - lambda: 'id(mirroring_light_switches) = true;'
         - lvgl.widget.update:
             id: main_light_switch_main
             state:
@@ -1207,7 +1184,6 @@ binary_sensor:
             id: lbl_bulb_main
             text: !lambda 'return std::string(x ? "\U000F0335" : "\U000F0336");'
             text_color: !lambda 'return lv_color_hex(x ? 0xFDB813 : 0xBBBBBB);'
-        - lambda: 'id(mirroring_light_switches) = false;'
         # Update screen state (light on -> screen on)
         - script.execute: update_screen_state
 
@@ -1217,9 +1193,6 @@ binary_sensor:
     entity_id: light.master_bedroom_light_left
     on_state:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # switch's on_value handler (see esphome/esphome#17161).
-        - lambda: 'id(mirroring_light_switches) = true;'
         - lvgl.widget.update:
             id: main_light_switch_left
             state:
@@ -1230,7 +1203,6 @@ binary_sensor:
             id: lbl_bulb_left
             text: !lambda 'return std::string(x ? "\U000F0335" : "\U000F0336");'
             text_color: !lambda 'return lv_color_hex(x ? 0xFDB813 : 0xBBBBBB);'
-        - lambda: 'id(mirroring_light_switches) = false;'
 
   # Right light status sync
   - platform: homeassistant
@@ -1238,9 +1210,6 @@ binary_sensor:
     entity_id: light.master_bedroom_light_right
     on_state:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # switch's on_value handler (see esphome/esphome#17161).
-        - lambda: 'id(mirroring_light_switches) = true;'
         - lvgl.widget.update:
             id: main_light_switch_right
             state:
@@ -1251,7 +1220,6 @@ binary_sensor:
             id: lbl_bulb_right
             text: !lambda 'return std::string(x ? "\U000F0335" : "\U000F0336");'
             text_color: !lambda 'return lv_color_hex(x ? 0xFDB813 : 0xBBBBBB);'
-        - lambda: 'id(mirroring_light_switches) = false;'
 
   # Living room lights status sync (second page)
   - platform: homeassistant
@@ -1259,9 +1227,6 @@ binary_sensor:
     entity_id: light.livingroom_lights
     on_state:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # switch's on_value handler (see esphome/esphome#17161).
-        - lambda: 'id(mirroring_light_switches) = true;'
         - lvgl.widget.update:
             id: livingroom_light_switch
             state:
@@ -1272,7 +1237,6 @@ binary_sensor:
             id: lbl_bulb_livingroom
             text: !lambda 'return std::string(x ? "\U000F0335" : "\U000F0336");'
             text_color: !lambda 'return lv_color_hex(x ? 0xFDB813 : 0xBBBBBB);'
-        - lambda: 'id(mirroring_light_switches) = false;'
 
   # Cover Default Times boolean sync
   - platform: homeassistant
@@ -1280,10 +1244,6 @@ binary_sensor:
     entity_id: input_boolean.master_bedroom_cover_default_times
     on_state:
       then:
-        # Guard: this update must not be echoed back to HA via the
-        # checkbox's/dropdowns' on_value handlers (see
-        # esphome/esphome#17161).
-        - lambda: 'id(mirroring_cover_settings) = true;'
         - lvgl.widget.update:
             id: cover_default_checkbox
             state:
@@ -1303,9 +1263,7 @@ binary_sensor:
         # When "Default" is enabled, the open/close dropdowns should
         # reflect the fixed default times (8:30 open / 22:00 close)
         # regardless of whatever the input_select helpers currently
-        # hold. Update the dropdown widgets while still under the
-        # guard above so this doesn't echo back to HA as a fresh
-        # selection.
+        # hold.
         - if:
             condition:
               lambda: 'return x;'
@@ -1316,8 +1274,7 @@ binary_sensor:
               - lvgl.dropdown.update:
                   id: cover_evening_dropdown
                   selected_index: 6  # 22:00
-        - lambda: 'id(mirroring_cover_settings) = false;'
-        # Now (outside the guard) push those same default times to the
+        # Now push those same default times to the
         # input_select helpers in HA, so Home Assistant's state matches
         # what the display just showed, no matter what triggered
         # "Default" to be enabled (display tap, HA UI, or an automation).
@@ -1473,13 +1430,11 @@ sensor:
                   value: !lambda 'return 100 - (int)x;'
 
   # Cover pre-open position helper sync (Settings dropdown).
-  # Guarded so the programmatic dropdown update doesn't echo back to HA.
   - platform: homeassistant
     id: ha_cover_preopen_position
     entity_id: input_number.master_bedroom_cover_preopen_position
     on_value:
       then:
-        - lambda: 'id(mirroring_cover_positions) = true;'
         - lvgl.dropdown.update:
             id: preopen_dropdown
             selected_index: !lambda |-
@@ -1488,10 +1443,8 @@ sensor:
                 if (vals[i] == (int)x) return i;
               }
               return 2;  // Default 10%
-        - lambda: 'id(mirroring_cover_positions) = false;'
 
   # Cover door-open close position helper sync (Settings dropdown).
-  # Guarded so the programmatic dropdown update doesn't echo back to HA.
   #
   # NOTE the entity_id: ..._cover_door_open_position. The HA-side
   # automations must read the SAME helper - one of them previously read
@@ -1502,7 +1455,6 @@ sensor:
     entity_id: input_number.master_bedroom_cover_door_open_position
     on_value:
       then:
-        - lambda: 'id(mirroring_cover_positions) = true;'
         - lvgl.dropdown.update:
             id: dooropen_dropdown
             selected_index: !lambda |-
@@ -1511,7 +1463,6 @@ sensor:
                 if (vals[i] == (int)x) return i;
               }
               return 4;  // Default 60%
-        - lambda: 'id(mirroring_cover_positions) = false;'
 
   # Climate setpoint sync from HA → Display (number only; °C is a separate label)
   # effective_target, not temperature: the thermostat keeps its last
