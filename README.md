@@ -60,7 +60,7 @@ The files are synced with the ESPHome dashboard on Home Assistant. The `# esphom
 | DBE fan controllers | `dbe-hallway`, `dbe-master-left`, `dbe-master-right`, `dbe-office`, `dbe-room-gijs`, `dbe-room-tim`, `dbefront` |
 | Heating | `thermostat` (OpenTherm boiler control with a PID loop, stops heating 5 minutes after losing HA) |
 | Wall panels | `master-bedroom-display` (5 inch), `tim-bedroom-display` (7 inch) |
-| Shelly Plug S | `shelly-amp`, `shelly-boiler`, `shelly-oura`, `shelly-playstation`, `shelly-plug-tt`, `shelly-sub`, `shelly-tv` |
+| Shelly Plug S | `shelly-amp`, `shelly-boiler`, `shelly-oura`, `shelly-playstation`, `shelly-plug-tt`, `shelly-rack`, `shelly-sub`, `shelly-tv` |
 | Shelly 1 | `shelly1-gijs`, `shelly1-mb`, `shelly1-sr`, `shelly1-tim` |
 | Sonoff | `sonoff-fan-bath`, `sonoff-gijs`, `sonoff-light-bath`, `sonoff-tim`, `sonoff-ifan-masterbedroom` |
 | Bluetooth proxies | `bluetooth-proxy-attic`, `bluetooth-proxy-garden`, `bluetooth-proxy-hallway` |

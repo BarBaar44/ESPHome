@@ -26,6 +26,8 @@ globals:
 
 binary_sensor:
   - platform: gpio
+    # id lets a device file extend this entry (e.g. to disable the button)
+    id: plug_button
     pin:
       number: GPIO13
       inverted: True
