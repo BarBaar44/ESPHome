@@ -9,7 +9,7 @@ substitutions:
   fallback_passwd: !secret wifi_bck
   device_key: !secret shelly-rack_key
   friendly_name: "Shelly Plug Rack"
-  area: "Closet"
+  area: "Attic"
 
   # Higher value gives lower watt readout
   current_res: "0.000943"
