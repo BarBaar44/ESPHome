@@ -3,7 +3,7 @@
 #   schedule: 0 10 */7 * *
 #   schedule_enabled: true
 #   schedule_tz: Europe/Amsterdam
-#   schedule_last_run: '2026-12-29T09:00:01.701598+00:00'
+#   schedule_last_run: '2027-01-01T09:00:01.719293+00:00'
 
 substitutions:
   device_name: thermostat
