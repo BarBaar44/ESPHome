@@ -114,7 +114,7 @@ Wall panels on an ESP32-S3 with an 800×480 RGB display (`mipi_rgb`) and GT911 t
 | File | Description |
 |---|---|
 | `one.yml` | **Shelly 1**: single relay with a detached button. Single, double and long press go to HA as events; without Wi-Fi or API the button toggles the relay directly. |
-| `plug_s.yml` | **Shelly Plug S**: power, voltage, current and daily energy, NTC temperature, and automatic relay cutoff (with a one-shot HA notification) when temperature, current or power exceed per-device limits. Measures every 2 s. |
+| `plug_s.yml` | **Shelly Plug S**: power, voltage, current and daily energy, NTC temperature, and automatic relay cutoff (with a one-shot HA notification) when temperature, current or power exceed per-device limits. Measures every 2 s; current and power cut off after 3 high readings in a row, so one false reading does not switch the plug off. |
 
 ---
 
