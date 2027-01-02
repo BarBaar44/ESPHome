@@ -19,10 +19,20 @@ globals:
     type: bool
     restore_value: false
     initial_value: 'false'
+  # Current readings in a row above the limit
+  - id: current_high_count
+    type: int
+    restore_value: false
+    initial_value: '0'
   - id: power_alert_sent
     type: bool
     restore_value: false
     initial_value: 'false'
+  # Power readings in a row above the limit
+  - id: power_high_count
+    type: int
+    restore_value: false
+    initial_value: '0'
 
 binary_sensor:
   - platform: gpio
@@ -114,27 +124,34 @@ sensor:
       unit_of_measurement: "A"
       accuracy_decimals: 3
       icon: mdi:flash-outline
-      on_value_range:
-        - above: ${max_current}
-          then:
-            - switch.turn_off: relay
-            - if:
-                condition:
-                  lambda: 'return !id(current_alert_sent);'
-                then:
-                  - globals.set:
-                      id: current_alert_sent
-                      value: 'true'
-                  - homeassistant.action:
-                      action: persistent_notification.create
-                      data:
-                        title: Message from ${device_name}
-                        message: Switch turned off because current exceeded ${max_current}A
-        - below: ${max_current}
-          then:
-            - globals.set:
-                id: current_alert_sent
-                value: 'false'
+      on_value:
+        # One reading can be false (the pulses are counted over a fixed interval, so a
+        # busy Wi-Fi moment reads too high): only cut off after 3 in a row.
+        - lambda: 'id(current_high_count) = x > ${max_current} ? id(current_high_count) + 1 : 0;'
+        - if:
+            condition:
+              lambda: 'return id(current_high_count) >= 3;'
+            then:
+              - switch.turn_off: relay
+              - if:
+                  condition:
+                    lambda: 'return !id(current_alert_sent);'
+                  then:
+                    - globals.set:
+                        id: current_alert_sent
+                        value: 'true'
+                    - homeassistant.action:
+                        action: persistent_notification.create
+                        data:
+                          title: Message from ${device_name}
+                          message: Switch turned off because current exceeded ${max_current}A
+        - if:
+            condition:
+              lambda: 'return x < ${max_current};'
+            then:
+              - globals.set:
+                  id: current_alert_sent
+                  value: 'false'
     voltage:
       name: "${channel_1} voltage"
       unit_of_measurement: "V"
@@ -148,28 +165,35 @@ sensor:
           - 0.0 -> 0.0
           - ${power_cal_meas} -> ${power_cal_real}
       icon: mdi:flash-outline
-      on_value_range:
-        - above: ${max_power}
-          then:
-            - switch.turn_off: relay
-            - if:
-                condition:
-                  lambda: 'return !id(power_alert_sent);'
-                then:
-                  - globals.set:
-                      id: power_alert_sent
-                      value: 'true'
-                  - homeassistant.action:
-                      action: persistent_notification.create
-                      data:
-                        title: Message from ${device_name}
-                        message: Switch turned off because power exceeded ${max_power}W
-        - below: ${max_power}
-          then:
-            - globals.set:
-                id: power_alert_sent
-                value: 'false'
-    # Also sets how fast the current and power cutoffs above react
+      on_value:
+        # One reading can be false (the pulses are counted over a fixed interval, so a
+        # busy Wi-Fi moment reads too high): only cut off after 3 in a row.
+        - lambda: 'id(power_high_count) = x > ${max_power} ? id(power_high_count) + 1 : 0;'
+        - if:
+            condition:
+              lambda: 'return id(power_high_count) >= 3;'
+            then:
+              - switch.turn_off: relay
+              - if:
+                  condition:
+                    lambda: 'return !id(power_alert_sent);'
+                  then:
+                    - globals.set:
+                        id: power_alert_sent
+                        value: 'true'
+                    - homeassistant.action:
+                        action: persistent_notification.create
+                        data:
+                          title: Message from ${device_name}
+                          message: Switch turned off because power exceeded ${max_power}W
+        - if:
+            condition:
+              lambda: 'return x < ${max_power};'
+            then:
+              - globals.set:
+                  id: power_alert_sent
+                  value: 'false'
+    # Also sets how fast the current and power cutoffs above react (3 readings)
     update_interval: 2s
 
   - platform: total_daily_energy
